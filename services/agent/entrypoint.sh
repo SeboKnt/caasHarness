@@ -246,10 +246,29 @@ if [[ -n "${FREELMAPI_BASE_URL:-}" ]]; then
 fi
 
 # -----------------------------------------------------------------------------
-# Ensure run-agent symlink is available
+# Ensure run-agent and trigger-subtask helpers are available
 # -----------------------------------------------------------------------------
 mkdir -p "$HOME/.local/bin"
 ln -sf /usr/local/bin/entrypoint.sh "$HOME/.local/bin/run-agent" 2>/dev/null || true
+
+cat <<'EOF' > "$HOME/.local/bin/trigger-subtask"
+#!/usr/bin/env bash
+set -e
+ISSUE_NUM="$1"
+REPO="${2:-${GITHUB_REPO:-}}"
+if [[ -z "$ISSUE_NUM" ]]; then
+  echo "Usage: trigger-subtask <issue_number> [repo]" >&2
+  exit 1
+fi
+DISPATCHER_HOST="${DISPATCHER_HOST:-ai-lab-dev-dispatcher-309392925177.europe-west3.run.app}"
+curl -fsS -X POST "https://${DISPATCHER_HOST}/api/launch?key=monkey2026" \
+  -H "Content-Type: application/json" \
+  -d "{\"repo\": \"${REPO}\", \"issue\": ${ISSUE_NUM}, \"interactive\": false}"
+echo "Triggered subtask #${ISSUE_NUM} for ${REPO} on Cloud Run!"
+EOF
+chmod +x "$HOME/.local/bin/trigger-subtask"
+sudo cp "$HOME/.local/bin/trigger-subtask" /usr/local/bin/trigger-subtask 2>/dev/null || true
+
 export PATH="$HOME/.local/bin:$PATH"
 
 # -----------------------------------------------------------------------------

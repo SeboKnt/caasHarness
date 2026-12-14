@@ -80,6 +80,9 @@ def start_job(
         env_vars.append({"name": "ISSUE_NUMBER", "value": str(issue_number)})
     if repo:
         env_vars.append({"name": "GITHUB_REPO", "value": repo})
+    elif interactive:
+        # Explicitly empty GITHUB_REPO so it does not inherit the Job default
+        env_vars.append({"name": "GITHUB_REPO", "value": ""})
     if debug_hold:
         env_vars.append({"name": "DEBUG_HOLD", "value": "true"})
     if interactive or issue_number is None:

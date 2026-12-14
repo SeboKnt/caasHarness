@@ -17,7 +17,7 @@ If the issue is broad, an epic, or contains multiple independent steps:
   ```
 - Trigger the subtask run immediately:
   ```bash
-  gh workflow run ai-agent.yml -f issue_number=<subtask_number>
+  trigger-subtask <subtask_number>
   ```
 - Leave a summary comment on the parent issue linking to all created sub-issues, then mark the parent issue or close it if no direct code changes are needed here.
 
