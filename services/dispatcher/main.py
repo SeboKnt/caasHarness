@@ -67,12 +67,14 @@ def job_resource_name() -> str:
     return f"projects/{GCP_PROJECT_ID}/locations/{GCP_REGION}/jobs/{AGENT_JOB_NAME}"
 
 
-def start_job(client: run_v2.JobsClient, issue_number: int, repo: str | None = None) -> None:
+def start_job(client: run_v2.JobsClient, issue_number: int, repo: str | None = None, debug_hold: bool = False) -> None:
     env_vars = [
         {"name": "ISSUE_NUMBER", "value": str(issue_number)},
     ]
     if repo:
         env_vars.append({"name": "GITHUB_REPO", "value": repo})
+    if debug_hold:
+        env_vars.append({"name": "DEBUG_HOLD", "value": "true"})
 
     request = {
         "name": job_resource_name(),
@@ -290,11 +292,12 @@ async def api_launch(request: Request) -> dict:
     data = await request.json()
     repo = data.get("repo", "").strip()
     issue_str = str(data.get("issue", "")).strip()
+    debug_hold = bool(data.get("debug", False))
     if not (repo and issue_str and issue_str.isdigit()):
         raise HTTPException(status_code=400, detail="Valid repo and issue number required")
 
     client = cloud_run_client()
-    start_job(client, int(issue_str), repo)
+    start_job(client, int(issue_str), repo, debug_hold=debug_hold)
     return {"status": "ok", "started": True, "repo": repo, "issue": int(issue_str)}
 
 
@@ -526,6 +529,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           <label class="block text-xs font-semibold text-slate-300 mb-1">Issue Nummer</label>
           <input type="number" id="launch-issue" placeholder="4" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500">
         </div>
+        <div class="flex items-center gap-2 pt-1">
+          <input type="checkbox" id="launch-debug" class="rounded bg-slate-950 border-slate-700 text-blue-600 focus:ring-0 cursor-pointer">
+          <label for="launch-debug" class="text-xs text-slate-300 select-none cursor-pointer">
+            🛠️ <strong>Debug-Modus:</strong> Container 15 Min offen halten (zum Reingehen)
+          </label>
+        </div>
       </div>
       <div class="flex justify-end gap-2 pt-4">
         <button onclick="toggleLaunchModal()" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-lg transition">Abbrechen</button>
@@ -740,12 +749,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     async function submitLaunch() {
       const repo = document.getElementById('launch-repo').value.trim();
       const issue = document.getElementById('launch-issue').value.trim();
+      const debug = document.getElementById('launch-debug').checked;
       if (!repo || !issue) return alert("Bitte Repo und Issue angeben!");
       try {
         const res = await fetch('/api/launch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ repo, issue: parseInt(issue) })
+          body: JSON.stringify({ repo, issue: parseInt(issue), debug })
         });
         const d = await res.json();
         if (d.status === 'ok') {

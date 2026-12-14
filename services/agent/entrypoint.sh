@@ -108,15 +108,23 @@ trap cleanup EXIT
 # Live Web Terminal (tmate) - Background (non-blocking)
 # -----------------------------------------------------------------------------
 if command -v tmate >/dev/null 2>&1; then
-  mkdir -p /tmp/tmate
+  mkdir -p "$HOME/.ssh" /tmp/tmate
+  chmod 700 "$HOME/.ssh"
+  if [[ ! -f "$HOME/.ssh/id_ed25519" ]]; then
+    ssh-keygen -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519" >/dev/null 2>&1 || true
+  fi
   (
-    tmate -S /tmp/tmate/tmate.sock new-session -d >/dev/null 2>&1 || true
-    if timeout 6s tmate -S /tmp/tmate/tmate.sock wait tmate-ready >/dev/null 2>&1; then
+    tmate -S /tmp/tmate/tmate.sock new-session -d >/tmp/tmate/tmate.log 2>&1 || true
+    if timeout 10s tmate -S /tmp/tmate/tmate.sock wait tmate-ready >/dev/null 2>&1; then
       TMATE_WEB="$(tmate -S /tmp/tmate/tmate.sock display -p '#{tmate_web}' 2>/dev/null || true)"
       TMATE_SSH="$(tmate -S /tmp/tmate/tmate.sock display -p '#{tmate_ssh}' 2>/dev/null || true)"
       if [[ -n "$TMATE_WEB" ]]; then
         printf '[agent %s] [TERMINAL_WEB] %s\n' "$(date -u +%H:%M:%S)" "$TMATE_WEB" >&2
         printf '[agent %s] [TERMINAL_SSH] %s\n' "$(date -u +%H:%M:%S)" "$TMATE_SSH" >&2
+      fi
+    else
+      if [[ -s /tmp/tmate/tmate.log ]]; then
+        printf '[agent %s] [tmate error] %s\n' "$(date -u +%H:%M:%S)" "$(cat /tmp/tmate/tmate.log)" >&2
       fi
     fi
   ) &
@@ -399,6 +407,10 @@ if [[ "$ISSUE_STATE" == "CLOSED" || -n "$MERGED_PR" ]]; then
   remove_label "ai:blocked"
   remove_label "ai:needs-human"
   remove_label "ai:failed"
+  if [[ "${DEBUG_HOLD:-false}" == "true" ]]; then
+    log "[DEBUG_HOLD] Keeping container alive for 15 minutes for interactive debugging session..."
+    sleep 900
+  fi
   exit 0
 fi
 
@@ -406,4 +418,8 @@ log "Agent run ended without closing the issue."
 add_label "ai:failed"
 add_label "ai:needs-human"
 remove_label "ai:task"
+if [[ "${DEBUG_HOLD:-false}" == "true" ]]; then
+  log "[DEBUG_HOLD] Keeping failed container alive for 15 minutes for inspection..."
+  sleep 900
+fi
 exit 1
