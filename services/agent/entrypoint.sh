@@ -98,11 +98,23 @@ comment() {
 }
 cleanup() {
   remove_label "ai:running"
+  if [[ -n "${BRIDGE_PID:-}" ]]; then
+    kill "$BRIDGE_PID" >/dev/null 2>&1 || true
+  fi
   if [[ -S "/tmp/tmate/tmate.sock" ]]; then
     tmate -S /tmp/tmate/tmate.sock kill-session >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
+
+# -----------------------------------------------------------------------------
+# Interactive Terminal Bridge to Dispatcher Dashboard
+# -----------------------------------------------------------------------------
+if [[ -f "/usr/local/bin/terminal_bridge.py" ]]; then
+  log "Starting interactive terminal bridge..."
+  python3 /usr/local/bin/terminal_bridge.py &
+  BRIDGE_PID=$!
+fi
 
 # -----------------------------------------------------------------------------
 # Live Web Terminal (tmate) - Background (non-blocking)

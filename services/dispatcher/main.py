@@ -8,10 +8,11 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 from google.auth import exceptions as google_auth_exceptions
 from google.cloud import logging_v2
@@ -198,6 +199,16 @@ def get_recent_executions(limit: int = 25) -> list[dict]:
     return executions
 
 
+class TerminalSession:
+    def __init__(self, execution_name: str):
+        self.execution_name = execution_name
+        self.agent_ws: WebSocket | None = None
+        self.clients: list[WebSocket] = []
+        self.buffer: deque[str] = deque(maxlen=200)
+
+TERMINAL_SESSIONS: dict[str, TerminalSession] = {}
+
+
 def check_dashboard_auth(request: Request) -> bool:
     if request.query_params.get("key") == DASHBOARD_PIN:
         return True
@@ -206,6 +217,70 @@ def check_dashboard_auth(request: Request) -> bool:
     if request.cookies.get("swarm_session") == DASHBOARD_PIN:
         return True
     return False
+
+
+# ---------------------------------------------------------------------------
+# WebSocket Terminal Bridges
+# ---------------------------------------------------------------------------
+@app.websocket("/ws/agent/{execution_name}")
+async def ws_agent(websocket: WebSocket, execution_name: str):
+    await websocket.accept()
+    if execution_name not in TERMINAL_SESSIONS:
+        TERMINAL_SESSIONS[execution_name] = TerminalSession(execution_name)
+    session = TERMINAL_SESSIONS[execution_name]
+    session.agent_ws = websocket
+    print(f"[dispatcher] Agent connected to terminal bridge: {execution_name}")
+    try:
+        while True:
+            data = await websocket.receive_text()
+            session.buffer.append(data)
+            # Broadcast to any connected browser clients
+            for client in list(session.clients):
+                try:
+                    await client.send_text(data)
+                except Exception:
+                    if client in session.clients:
+                        session.clients.remove(client)
+    except WebSocketDisconnect:
+        print(f"[dispatcher] Agent disconnected: {execution_name}")
+    finally:
+        if session.agent_ws == websocket:
+            session.agent_ws = None
+
+
+@app.websocket("/ws/client/{execution_name}")
+async def ws_client(websocket: WebSocket, execution_name: str):
+    key = websocket.query_params.get("key")
+    cookie = websocket.cookies.get("swarm_session")
+    if key != DASHBOARD_PIN and cookie != DASHBOARD_PIN:
+        await websocket.close(code=1008)
+        return
+
+    await websocket.accept()
+    if execution_name not in TERMINAL_SESSIONS:
+        TERMINAL_SESSIONS[execution_name] = TerminalSession(execution_name)
+    session = TERMINAL_SESSIONS[execution_name]
+    session.clients.append(websocket)
+    print(f"[dispatcher] Browser client attached to terminal: {execution_name}")
+
+    # Send recent buffer for context
+    for chunk in session.buffer:
+        try:
+            await websocket.send_text(chunk)
+        except Exception:
+            break
+
+    try:
+        while True:
+            msg = await websocket.receive_text()
+            # Forward keystrokes to container PTY
+            if session.agent_ws:
+                await session.agent_ws.send_text(msg)
+    except WebSocketDisconnect:
+        print(f"[dispatcher] Browser client detached from terminal: {execution_name}")
+    finally:
+        if websocket in session.clients:
+            session.clients.remove(websocket)
 
 
 # ---------------------------------------------------------------------------
@@ -249,6 +324,8 @@ def api_status(request: Request) -> dict:
     for r in running:
         logs_data = get_execution_logs(r["name"], limit=25)
         r["terminal_web"] = logs_data.get("terminal_web")
+        sess = TERMINAL_SESSIONS.get(r["name"])
+        r["has_live_terminal"] = bool(sess and sess.agent_ws is not None)
 
     return {
         "status": "ok",
@@ -344,6 +421,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <title>⚡ AI Swarm Mission Control</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐝</text></svg>">
   <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css" />
+  <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
   <script>
     tailwind.config = {
       darkMode: 'class',
@@ -473,24 +553,33 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         <div class="p-5 border-b border-slate-800 flex justify-between items-center bg-slate-900/80">
           <div>
             <div class="flex items-center gap-2">
-              <span class="text-xl">📜</span>
-              <h3 class="text-base font-semibold text-white" id="drawer-title">Execution Logs</h3>
+              <span class="text-xl">🐝</span>
+              <h3 class="text-base font-semibold text-white" id="drawer-title">Execution Details</h3>
             </div>
             <p class="text-xs font-mono text-slate-400 mt-0.5" id="drawer-subtitle">...</p>
           </div>
           <div class="flex items-center gap-2">
-            <a id="drawer-terminal-btn" href="#" target="_blank" class="hidden px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition flex items-center gap-1.5 shadow-lg shadow-emerald-500/20 cursor-pointer">
-              <span>🖥️</span> Live Web Terminal
-            </a>
+            <div class="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
+              <button id="tab-logs-btn" onclick="switchDrawerTab('logs')" class="px-3 py-1 rounded text-xs font-semibold bg-slate-800 text-white transition cursor-pointer">📜 Logs</button>
+              <button id="tab-term-btn" onclick="switchDrawerTab('term')" class="px-3 py-1 rounded text-xs font-semibold text-slate-400 hover:text-white transition flex items-center gap-1 cursor-pointer">
+                <span>🖥️</span> Live Shell
+                <span id="tab-term-badge" class="w-2 h-2 rounded-full bg-emerald-500 hidden live-pulse"></span>
+              </button>
+            </div>
             <button onclick="closeDrawer()" class="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition cursor-pointer">
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
             </button>
           </div>
         </div>
 
-        <!-- Terminal Log Viewer -->
+        <!-- Tab 1: Terminal Log Viewer -->
         <div class="flex-1 p-4 bg-slate-950 overflow-y-auto terminal-scroll font-mono text-xs text-slate-300 leading-relaxed space-y-1" id="drawer-logs">
           Lade Logs...
+        </div>
+
+        <!-- Tab 2: Interactive Xterm Shell -->
+        <div class="flex-1 p-2 bg-slate-950 overflow-hidden hidden flex flex-col" id="drawer-terminal">
+          <!-- Xterm mounts here -->
         </div>
 
         <!-- Drawer Footer -->
@@ -614,13 +703,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
               <div class="mt-4 pt-3 border-t border-slate-800 flex justify-between items-center text-xs">
                 <span class="font-mono text-slate-500">${w.name}</span>
                 <div class="flex items-center gap-2">
-                  ${w.terminal_web ? `
-                    <a href="${w.terminal_web}" target="_blank" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-bold text-xs transition flex items-center gap-1 shadow-sm shadow-emerald-500/20">
-                      <span>🖥️</span> Terminal
-                    </a>
-                  ` : ''}
-                  <button onclick="openDrawer('${w.name}', '${w.repo}', '${w.issue}', true, '${w.log_url}')" class="px-2.5 py-1 bg-blue-600/20 hover:bg-blue-600/30 text-blue-400 border border-blue-500/30 rounded font-semibold transition cursor-pointer">
-                    📜 Live Logs
+                  <button onclick="openDrawer('${w.name}', '${w.repo}', '${w.issue}', true, '${w.log_url}', 'term')" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-bold text-xs transition flex items-center gap-1 shadow-sm shadow-emerald-500/20 cursor-pointer">
+                    <span>🖥️</span> Live Shell
+                  </button>
+                  <button onclick="openDrawer('${w.name}', '${w.repo}', '${w.issue}', true, '${w.log_url}', 'logs')" class="px-2.5 py-1 bg-blue-600/20 hover:bg-blue-600/30 text-blue-400 border border-blue-500/30 rounded font-semibold transition cursor-pointer">
+                    📜 Logs
                   </button>
                   <button onclick="cancelExecution('${w.name}')" title="Worker abbrechen" class="px-2 py-1 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 rounded transition cursor-pointer font-bold">
                     ⏹️
@@ -650,7 +737,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
               <td class="py-3 px-4 font-mono text-xs text-slate-400">${formatDuration(w.duration_seconds)}</td>
               <td class="py-3 px-4 text-xs text-slate-400">${formatTime(w.created_at)}</td>
               <td class="py-3 px-4 text-right space-x-2">
-                <button onclick="openDrawer('${w.name}', '${w.repo}', '${w.issue}', ${w.status === 'RUNNING'}, '${w.log_url}')" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-blue-400 hover:text-blue-300 rounded border border-slate-700 font-medium text-xs transition cursor-pointer">
+                <button onclick="openDrawer('${w.name}', '${w.repo}', '${w.issue}', ${w.status === 'RUNNING'}, '${w.log_url}', 'logs')" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-blue-400 hover:text-blue-300 rounded border border-slate-700 font-medium text-xs transition cursor-pointer">
                   📜 Logs ansehen
                 </button>
               </td>
@@ -662,14 +749,94 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       }
     }
 
-    async function openDrawer(executionName, repo, issue, isRunning, logUrl) {
+    let currentXterm = null;
+    let currentFitAddon = null;
+    let currentXtermWs = null;
+
+    function switchDrawerTab(tab) {
+      const logsDiv = document.getElementById('drawer-logs');
+      const termDiv = document.getElementById('drawer-terminal');
+      const logsBtn = document.getElementById('tab-logs-btn');
+      const termBtn = document.getElementById('tab-term-btn');
+
+      if (tab === 'logs') {
+        logsDiv.classList.remove('hidden');
+        termDiv.classList.add('hidden');
+        logsBtn.className = 'px-3 py-1 rounded text-xs font-semibold bg-slate-800 text-white transition cursor-pointer';
+        termBtn.className = 'px-3 py-1 rounded text-xs font-semibold text-slate-400 hover:text-white transition flex items-center gap-1 cursor-pointer';
+      } else {
+        logsDiv.classList.add('hidden');
+        termDiv.classList.remove('hidden');
+        termBtn.className = 'px-3 py-1 rounded text-xs font-semibold bg-emerald-600 text-white transition flex items-center gap-1 cursor-pointer';
+        logsBtn.className = 'px-3 py-1 rounded text-xs font-semibold text-slate-400 hover:text-white transition cursor-pointer';
+        if (activeDrawerExecution) {
+          initXterm(activeDrawerExecution);
+        }
+      }
+    }
+
+    function initXterm(executionName) {
+      if (currentXtermWs) {
+        currentXtermWs.close();
+        currentXtermWs = null;
+      }
+      const termDiv = document.getElementById('drawer-terminal');
+      termDiv.innerHTML = '';
+
+      currentXterm = new Terminal({
+        cursorBlink: true,
+        theme: {
+          background: '#020617',
+          foreground: '#f8fafc',
+          cursor: '#10b981',
+          selectionBackground: '#334155'
+        },
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+        fontSize: 13
+      });
+      currentFitAddon = new FitAddon.FitAddon();
+      currentXterm.loadAddon(currentFitAddon);
+      currentXterm.open(termDiv);
+      setTimeout(() => currentFitAddon.fit(), 60);
+
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/ws/client/${executionName}?key=monkey2026`;
+      currentXterm.writeln('\\x1b[36m⚡ Connecting to live container shell on Cloud Run...\\x1b[0m');
+
+      try {
+        currentXtermWs = new WebSocket(wsUrl);
+        currentXtermWs.onopen = () => {
+          currentXterm.writeln('\\x1b[32m✔ Connected! Terminal attached to container PTY.\\x1b[0m\\r\\n');
+          currentXtermWs.send(JSON.stringify({ resize: [currentXterm.cols, currentXterm.rows] }));
+        };
+        currentXtermWs.onmessage = (e) => {
+          currentXterm.write(e.data);
+        };
+        currentXtermWs.onclose = () => {
+          currentXterm.writeln('\\r\\n\\x1b[33mContainer terminal session disconnected.\\x1b[0m');
+        };
+        currentXtermWs.onerror = () => {
+          currentXterm.writeln('\\r\\n\\x1b[31mTerminal connection error.\\x1b[0m');
+        };
+
+        currentXterm.onData(data => {
+          if (currentXtermWs && currentXtermWs.readyState === WebSocket.OPEN) {
+            currentXtermWs.send(data);
+          }
+        });
+      } catch (err) {
+        currentXterm.writeln('\\r\\n\\x1b[31mFailed to open WebSocket: ' + err + '\\x1b[0m');
+      }
+    }
+
+    async function openDrawer(executionName, repo, issue, isRunning, logUrl, initialTab = 'logs') {
       activeDrawerExecution = executionName;
       const drawer = document.getElementById('log-drawer');
       document.getElementById('drawer-title').textContent = `${repo} #${issue}`;
       document.getElementById('drawer-subtitle').textContent = executionName;
       document.getElementById('drawer-gcp-link').href = logUrl || '#';
       document.getElementById('drawer-logs').textContent = 'Lade Logs...';
-      
+
       const cancelBtn = document.getElementById('drawer-cancel-btn');
       if (isRunning) {
         cancelBtn.classList.remove('hidden');
@@ -679,6 +846,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
       drawer.classList.remove('hidden');
       drawer.classList.add('flex');
+
+      switchDrawerTab(initialTab);
       await fetchDrawerLogs();
 
       if (drawerPollInterval) clearInterval(drawerPollInterval);
@@ -690,6 +859,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     function closeDrawer() {
       activeDrawerExecution = null;
       if (drawerPollInterval) clearInterval(drawerPollInterval);
+      if (currentXtermWs) {
+        currentXtermWs.close();
+        currentXtermWs = null;
+      }
       const drawer = document.getElementById('log-drawer');
       drawer.classList.add('hidden');
       drawer.classList.remove('flex');
@@ -703,14 +876,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const logsDiv = document.getElementById('drawer-logs');
         logsDiv.textContent = data.logs || 'No logs yet...';
         logsDiv.scrollTop = logsDiv.scrollHeight;
-
-        const terminalBtn = document.getElementById('drawer-terminal-btn');
-        if (data.terminal_web) {
-          terminalBtn.href = data.terminal_web;
-          terminalBtn.classList.remove('hidden');
-        } else {
-          terminalBtn.classList.add('hidden');
-        }
       } catch (err) {
         console.error("Logs error:", err);
       }

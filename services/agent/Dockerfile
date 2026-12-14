@@ -22,7 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       openssh-client \
       unzip \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir pyjwt cryptography --break-system-packages
+    && pip install --no-cache-dir pyjwt cryptography websockets --break-system-packages
 
 RUN set -eux; \
     case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
@@ -52,7 +52,8 @@ COPY opencode.json /etc/opencode/opencode.json
 COPY opencode.json /home/agent/.config/opencode/opencode.json
 COPY AGENTS.md /home/agent/.config/opencode/AGENTS.md
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh \
+COPY terminal_bridge.py /usr/local/bin/terminal_bridge.py
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/terminal_bridge.py \
     && chown -R agent:agent /home/agent/.config/opencode
 
 USER agent
