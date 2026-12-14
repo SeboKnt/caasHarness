@@ -42,15 +42,22 @@ Create a repository from the official template in 1 click:
 ## 🐝 Mission Control Web Dashboard
 
 Access the real-time swarm dashboard:
-👉 **`https://ai-lab-dev-dispatcher-309392925177.europe-west3.run.app/`**
-*(Protected by Google Identity-Aware Proxy for `sebastian.alxr@gmail.com`)*
+👉 **`https://ai-lab-dev-dispatcher-309392925177.europe-west3.run.app/?key=monkey2026`**
+*(Protected by Session PIN authentication)*
 
 Features:
 - **Live Running Workers**: View active container executions, duration counters, and direct GitHub links.
-- **Live Log Streamer**: Slide-out drawer with real-time logs from Cloud Logging.
-- **Live Web Terminal**: Jump into a running container shell via browser tab (`tmate`).
+- **Live Log Streamer**: Slide-out drawer with real-time streaming logs from Cloud Logging.
+- **Interactive Web Terminal**: Jump into a running container shell right inside your browser tab (Xterm.js).
 - **Emergency Abort**: Cancel any misbehaving worker with one click.
-- **Manual Launch**: Trigger any repository and issue directly from the UI.
+- **Manual Launch**: Trigger any repository and issue directly from the UI without GitHub issues.
+
+---
+
+## 📖 Documentation
+
+- [GitHub App Webhook & Migration Guide](docs/WEBHOOK_AND_MIGRATION.md) — What to do when moving projects, changing regions, or updating URLs.
+- [Identity-Aware Proxy (IAP) Setup](docs/IAP_SETUP.md) — Google IAP configuration and OAuth credentials.
 
 ---
 
@@ -60,7 +67,6 @@ Features:
 .github/workflows/
   ai-agent.yml                 Default issue workflow for this repository
   build-image.yml              Automated container builds to GHCR (0€ cost)
-  reusable-agent.yml           Central reusable workflow called by all target repos
 
 services/
   agent/                       OpenCode agent container

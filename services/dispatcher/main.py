@@ -371,26 +371,26 @@ def api_cancel(execution_name: str, request: Request) -> dict:
 
 
 @app.post("/api/launch")
-async def api_launch(request: Request) -> dict:
+async def api_launch(request: Request) -> JSONResponse:
     if not check_dashboard_auth(request):
-        raise HTTPException(status_code=401, detail="Authentication required")
-    data = await request.json()
-    repo = data.get("repo", "").strip() or None
-    issue_raw = data.get("issue")
-    issue_str = str(issue_raw).strip() if issue_raw is not None else ""
-    interactive = bool(data.get("interactive", False))
-    debug_hold = bool(data.get("debug", False))
-
-    issue_number = None
-    if issue_str:
-        if not issue_str.isdigit():
-            raise HTTPException(status_code=400, detail="Issue-Nummer muss eine Zahl sein")
-        issue_number = int(issue_str)
-
-    if not interactive and issue_number is None:
-        interactive = True
-
+        return JSONResponse(status_code=401, content={"status": "error", "message": "Authentication required"})
     try:
+        data = await request.json()
+        repo_raw = data.get("repo")
+        repo = str(repo_raw).strip() if (repo_raw is not None and str(repo_raw).strip()) else None
+
+        issue_raw = data.get("issue")
+        issue_str = str(issue_raw).strip() if (issue_raw is not None and str(issue_raw).strip()) else ""
+
+        interactive = bool(data.get("interactive", False)) or (not issue_str)
+        debug_hold = bool(data.get("debug", False))
+
+        issue_number = None
+        if issue_str:
+            if not issue_str.isdigit():
+                return JSONResponse(status_code=400, content={"status": "error", "message": "Issue-Nummer muss eine Zahl sein"})
+            issue_number = int(issue_str)
+
         client = cloud_run_client()
         start_job(
             client,
@@ -399,15 +399,16 @@ async def api_launch(request: Request) -> dict:
             debug_hold=debug_hold,
             interactive=interactive,
         )
-        return {
+        return JSONResponse(status_code=200, content={
             "status": "ok",
             "started": True,
             "repo": repo or "Ad-hoc Shell",
             "issue": issue_number,
             "interactive": interactive,
-        }
+        })
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        print(f"[dispatcher] api_launch error: {exc}")
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(exc)})
 
 
 @app.post("/webhook")
@@ -499,13 +500,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
 
       <div class="flex items-center gap-3">
-        <button onclick="openLaunchModal('shell')" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg shadow-sm shadow-emerald-500/20 transition flex items-center gap-1.5 cursor-pointer">
-          <span>⚡</span> Ad-hoc Shell Starten
+        <button onclick="openLaunchModal()" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg shadow-sm shadow-emerald-500/20 transition flex items-center gap-1.5 cursor-pointer">
+          <span>⚡</span> Worker Starten (Shell)
         </button>
-        <button onclick="openLaunchModal('issue')" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-lg border border-slate-700 transition flex items-center gap-1.5 cursor-pointer">
-          <span>📋</span> Issue Worker
-        </button>
-        <button onclick="fetchStatus()" class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-lg border border-slate-700 transition flex items-center gap-1.5">
+        <button onclick="fetchStatus()" class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-lg border border-slate-700 transition flex items-center gap-1.5 cursor-pointer">
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
           Aktualisieren
         </button>
@@ -641,20 +639,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div id="launch-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4">
     <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeLaunchModal()"></div>
     <div class="relative bg-slate-900 border border-slate-800 rounded-xl max-w-md w-full p-6 shadow-2xl space-y-4">
-      <!-- Tabs -->
-      <div class="flex border-b border-slate-800 pb-2 gap-2">
-        <button id="modal-tab-shell-btn" onclick="switchModalTab('shell')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 bg-emerald-600 text-white cursor-pointer">
-          <span>⚡</span> Interaktive Shell
-        </button>
-        <button id="modal-tab-issue-btn" onclick="switchModalTab('issue')" class="px-3 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1.5 text-slate-400 hover:text-white cursor-pointer">
-          <span>📋</span> GitHub Issue
-        </button>
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-base font-bold text-white flex items-center gap-2">
+          <span>⚡</span> Ad-hoc Worker Shell Starten
+        </h3>
+        <button onclick="closeLaunchModal()" class="text-slate-400 hover:text-white text-lg leading-none cursor-pointer">&times;</button>
       </div>
 
-      <!-- Shell Mode Content -->
-      <div id="modal-shell-content" class="space-y-3">
+      <div class="space-y-3">
         <p class="text-xs text-slate-400 leading-relaxed">
-          Startet sofort einen Worker auf Cloud Run und verbindet dich direkt mit der interaktiven Bash-Konsole mit <strong>OpenCode</strong>, Git und allen Entwicklertools.
+          Startet sofort einen Worker auf Cloud Run und wirft dich direkt in die Bash-Konsole mit <strong>OpenCode</strong>, Git und allen Entwicklertools.
         </p>
         <div>
           <label class="block text-xs font-semibold text-slate-300 mb-1">
@@ -668,28 +662,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
       </div>
 
-      <!-- Issue Mode Content -->
-      <div id="modal-issue-content" class="space-y-3 hidden">
-        <p class="text-xs text-slate-400 leading-relaxed">
-          Startet den autonomen Agenten auf einem GitHub Issue. Der Agent bearbeitet das Issue, erstellt einen PR und schließt es.
-        </p>
-        <div>
-          <label class="block text-xs font-semibold text-slate-300 mb-1">GitHub Repository (owner/repo)</label>
-          <input type="text" id="launch-issue-repo" placeholder="SeboKnt/monkeyEvolution" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500">
-        </div>
-        <div>
-          <label class="block text-xs font-semibold text-slate-300 mb-1">Issue Nummer</label>
-          <input type="number" id="launch-issue-number" placeholder="4" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500">
-        </div>
-        <div class="flex items-center gap-2 pt-1">
-          <input type="checkbox" id="launch-issue-debug" class="rounded bg-slate-950 border-slate-700 text-blue-600 focus:ring-0 cursor-pointer">
-          <label for="launch-issue-debug" class="text-xs text-slate-300 select-none cursor-pointer">
-            🛠️ <strong>Debug-Modus:</strong> Container 15 Min offen halten
-          </label>
-        </div>
-      </div>
-
-      <!-- Actions -->
       <div class="flex justify-end gap-2 pt-3 border-t border-slate-800">
         <button onclick="closeLaunchModal()" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-lg transition cursor-pointer">Abbrechen</button>
         <button id="modal-submit-btn" onclick="submitLaunch()" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition cursor-pointer flex items-center gap-1.5">
@@ -1004,13 +976,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       }
     }
 
-    let currentModalTab = 'shell';
-
-    function openLaunchModal(tab = 'shell') {
+    function openLaunchModal() {
       const modal = document.getElementById('launch-modal');
       modal.classList.remove('hidden');
       modal.classList.add('flex');
-      switchModalTab(tab);
+      const input = document.getElementById('launch-shell-repo');
+      if (input) setTimeout(() => input.focus(), 50);
     }
 
     function closeLaunchModal() {
@@ -1019,39 +990,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       modal.classList.remove('flex');
     }
 
-    function toggleLaunchModal(tab = 'shell') {
+    function toggleLaunchModal() {
       const modal = document.getElementById('launch-modal');
       if (modal.classList.contains('hidden')) {
-        openLaunchModal(tab);
+        openLaunchModal();
       } else {
         closeLaunchModal();
-      }
-    }
-
-    function switchModalTab(tab) {
-      currentModalTab = tab;
-      const shellBtn = document.getElementById('modal-tab-shell-btn');
-      const issueBtn = document.getElementById('modal-tab-issue-btn');
-      const shellContent = document.getElementById('modal-shell-content');
-      const issueContent = document.getElementById('modal-issue-content');
-      const submitBtn = document.getElementById('modal-submit-btn');
-
-      if (tab === 'shell') {
-        shellBtn.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 bg-emerald-600 text-white cursor-pointer';
-        issueBtn.className = 'px-3.5 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1.5 text-slate-400 hover:text-white cursor-pointer';
-        shellContent.classList.remove('hidden');
-        issueContent.classList.add('hidden');
-        submitBtn.className = 'px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition cursor-pointer flex items-center gap-1.5';
-        submitBtn.innerHTML = '<span>⚡</span> Shell Starten';
-        setTimeout(() => document.getElementById('launch-shell-repo').focus(), 50);
-      } else {
-        issueBtn.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 bg-blue-600 text-white cursor-pointer';
-        shellBtn.className = 'px-3.5 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1.5 text-slate-400 hover:text-white cursor-pointer';
-        issueContent.classList.remove('hidden');
-        shellContent.classList.add('hidden');
-        submitBtn.className = 'px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-lg transition cursor-pointer flex items-center gap-1.5';
-        submitBtn.innerHTML = '<span>🚀</span> Issue-Worker Starten';
-        setTimeout(() => document.getElementById('launch-issue-repo').focus(), 50);
       }
     }
 
@@ -1061,56 +1005,49 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       submitBtn.innerHTML = '<span>⏳</span> Starte...';
 
       try {
-        let payload = {};
-        if (currentModalTab === 'shell') {
-          const repo = document.getElementById('launch-shell-repo').value.trim();
-          payload = { interactive: true, repo: repo || null };
-        } else {
-          const repo = document.getElementById('launch-issue-repo').value.trim();
-          const issue = document.getElementById('launch-issue-number').value.trim();
-          const debug = document.getElementById('launch-issue-debug').checked;
-          if (!repo || !issue) {
-            submitBtn.disabled = false;
-            switchModalTab(currentModalTab);
-            return alert("Bitte Repository und Issue-Nummer angeben!");
-          }
-          payload = { repo, issue: parseInt(issue), debug, interactive: false };
-        }
+        const repoInput = document.getElementById('launch-shell-repo');
+        const repoVal = repoInput ? repoInput.value.trim() : '';
 
         const res = await fetch('/api/launch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+          body: JSON.stringify({ interactive: true, repo: repoVal || null })
         });
-        const d = await res.json();
-        if (d.status === 'ok') {
+
+        const text = await res.text();
+        let d;
+        try {
+          d = JSON.parse(text);
+        } catch (e) {
+          throw new Error(`Server antwortete nicht mit JSON (${res.status}): ${text}`);
+        }
+
+        if (res.ok && d.status === 'ok') {
           closeLaunchModal();
           await fetchStatus();
 
-          // If starting in shell mode, wait for the worker to appear and auto-open terminal
-          if (currentModalTab === 'shell') {
-            let attempts = 0;
-            const checkAndOpen = setInterval(async () => {
-              attempts++;
-              const statusRes = await fetch('/api/status');
-              const statusData = await statusRes.json();
-              if (statusData.running && statusData.running.length > 0) {
-                const latest = statusData.running[0];
-                clearInterval(checkAndOpen);
-                openDrawer(latest.name, latest.repo, latest.issue, true, latest.log_url, 'term');
-              } else if (attempts >= 15) {
-                clearInterval(checkAndOpen);
-              }
-            }, 1200);
-          }
+          // Wait for worker to appear and auto-open terminal
+          let attempts = 0;
+          const checkAndOpen = setInterval(async () => {
+            attempts++;
+            const statusRes = await fetch('/api/status');
+            const statusData = await statusRes.json();
+            if (statusData.running && statusData.running.length > 0) {
+              const latest = statusData.running[0];
+              clearInterval(checkAndOpen);
+              openDrawer(latest.name, latest.repo, latest.issue, true, latest.log_url, 'term');
+            } else if (attempts >= 15) {
+              clearInterval(checkAndOpen);
+            }
+          }, 1200);
         } else {
-          alert("Fehler: " + JSON.stringify(d));
+          alert("Fehler beim Starten: " + (d.message || d.detail || JSON.stringify(d)));
         }
       } catch (err) {
-        alert("Fehler beim Starten: " + err);
+        alert("Fehler: " + err.message);
       } finally {
         submitBtn.disabled = false;
-        switchModalTab(currentModalTab);
+        submitBtn.innerHTML = '<span>⚡</span> Shell Starten';
       }
     }
 
