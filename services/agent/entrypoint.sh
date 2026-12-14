@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+# =============================================================================
+# AI Lab: Agent Entrypoint
+# Runs either directly on GitHub Actions (ubuntu-latest) or inside Cloud Run.
+# =============================================================================
+set -uo pipefail
+
+log() { printf '[agent %s] %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
+
+: "${ISSUE_NUMBER:?ISSUE_NUMBER is required}"
+: "${GITHUB_REPO:?GITHUB_REPO is required (owner/name)}"
+: "${GITHUB_TOKEN:?GITHUB_TOKEN is required}"
+
+export GH_TOKEN="$GITHUB_TOKEN"
+export GITHUB_TOKEN
+export PYTHONUNBUFFERED=1
+export GIT_TERMINAL_PROMPT=0
+
+REPO_DIR="${REPO_DIR:-$(pwd)}"
+BRANCH="ai/issue-${ISSUE_NUMBER}"
+MODELS="${OPENCODE_MODELS:-freellmapi/fusion}"
+TEST_COMMAND="${TEST_COMMAND:-}"
+RESULT_FILE="/tmp/opencode-result.jsonl"
+LOG_FILE="/tmp/opencode.log"
+ISSUE_JSON="/tmp/issue.json"
+ISSUE_MD="/tmp/issue.md"
+PROMPT_FILE="/tmp/prompt.md"
+
+add_label() {
+  gh issue edit "$ISSUE_NUMBER" --repo "$GITHUB_REPO" --add-label "$1" >/dev/null 2>&1 || true
+}
+remove_label() {
+  gh issue edit "$ISSUE_NUMBER" --repo "$GITHUB_REPO" --remove-label "$1" >/dev/null 2>&1 || true
+}
+comment() {
+  local body="$1"
+  printf '%s' "$body" | gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPO" --body-file - >/dev/null 2>&1 || true
+}
+cleanup() {
+  remove_label "ai:running"
+}
+trap cleanup EXIT
+
+# -----------------------------------------------------------------------------
+# Setup OpenCode Config if not already in system/home config
+# -----------------------------------------------------------------------------
+CONFIG_DIR="${HOME}/.config/opencode"
+mkdir -p "$CONFIG_DIR"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ ! -f "$CONFIG_DIR/opencode.json" && -f "${SCRIPT_DIR}/opencode.json" ]]; then
+  cp "${SCRIPT_DIR}/opencode.json" "$CONFIG_DIR/opencode.json"
+fi
+if [[ ! -f "$CONFIG_DIR/AGENTS.md" && -f "${SCRIPT_DIR}/AGENTS.md" ]]; then
+  cp "${SCRIPT_DIR}/AGENTS.md" "$CONFIG_DIR/AGENTS.md"
+fi
+
+# -----------------------------------------------------------------------------
+# Cloud Run IAM Token for FreeLLMAPI if running inside GCP or with gcloud
+# -----------------------------------------------------------------------------
+if [[ -z "${GOOGLE_ID_TOKEN:-}" && -n "${FREELMAPI_BASE_URL:-}" && "$FREELMAPI_BASE_URL" == https://* ]]; then
+  AUDIENCE="${FREELMAPI_BASE_URL%/v1}"
+  TOKEN="$(curl -fsS -H 'Metadata-Flavor: Google' \
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${AUDIENCE}&format=full" \
+    2>/dev/null || true)"
+  if [[ -z "$TOKEN" ]] && command -v gcloud >/dev/null 2>&1; then
+    TOKEN="$(gcloud auth print-identity-token --audiences="${AUDIENCE}" 2>/dev/null || true)"
+  fi
+  if [[ -n "$TOKEN" ]]; then
+    export GOOGLE_ID_TOKEN="$TOKEN"
+  fi
+fi
+
+# -----------------------------------------------------------------------------
+# 1. Read Issue and Comments
+# -----------------------------------------------------------------------------
+log "Reading issue #${ISSUE_NUMBER} from ${GITHUB_REPO}"
+if ! gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPO" \
+  --json number,title,body,author,labels,comments,state,url > "$ISSUE_JSON"; then
+  log "Could not read issue #${ISSUE_NUMBER}. Check token permissions."
+  exit 1
+fi
+
+python3 - "$ISSUE_JSON" > "$ISSUE_MD" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    issue = json.load(f)
+
+author = (issue.get("author") or {}).get("login", "unknown")
+labels = ", ".join(label["name"] for label in issue.get("labels", [])) or "none"
+print(f"# Issue #{issue['number']}: {issue['title']}\n")
+print(f"- URL: {issue.get('url', '')}")
+print(f"- Author: @{author}")
+print(f"- State: {issue.get('state', '')}")
+print(f"- Labels: {labels}\n")
+print("## Description\n")
+print((issue.get("body") or "(no description)").strip())
+comments = issue.get("comments") or []
+if comments:
+    print("\n## Conversation\n")
+    for c in comments:
+        who = (c.get("author") or {}).get("login", "unknown")
+        created = c.get("createdAt", "")
+        print(f"### @{who} ({created})\n")
+        print((c.get("body") or "").strip())
+        print()
+PY
+
+TITLE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["title"])' "$ISSUE_JSON")"
+log "Issue Title: ${TITLE}"
+
+add_label "ai:running"
+remove_label "ai:failed"
+remove_label "ai:needs-human"
+
+# -----------------------------------------------------------------------------
+# 2. Git setup & Branch creation
+# -----------------------------------------------------------------------------
+gh auth setup-git >/dev/null 2>&1 || true
+
+# If not in git repo root, clone it
+if [[ ! -d ".git" ]]; then
+  CLONE_TARGET="/tmp/repo-${ISSUE_NUMBER}"
+  rm -rf "$CLONE_TARGET"
+  log "Cloning ${GITHUB_REPO} to ${CLONE_TARGET}..."
+  gh repo clone "$GITHUB_REPO" "$CLONE_TARGET" -- --depth=50
+  cd "$CLONE_TARGET"
+fi
+
+git config user.name "AI Lab Agent"
+git config user.email "ai-lab-agent@users.noreply.github.com"
+
+git fetch origin --prune >/dev/null 2>&1 || true
+if git show-ref --verify --quiet "refs/remotes/origin/${BRANCH}"; then
+  log "Checking out existing branch ${BRANCH}"
+  git checkout -B "$BRANCH" "origin/${BRANCH}" >/dev/null 2>&1
+else
+  log "Creating branch ${BRANCH} from origin/main"
+  git checkout -B "$BRANCH" "origin/main" >/dev/null 2>&1
+fi
+
+# -----------------------------------------------------------------------------
+# 3. Assemble Prompt
+# -----------------------------------------------------------------------------
+{
+  cat <<EOF
+You are the AI Lab autonomous engineer for GitHub issue #${ISSUE_NUMBER} in \`${GITHUB_REPO}\`.
+Current branch: \`${BRANCH}\`.
+
+## Operating Modes:
+1. **Task Decomposition (Lead / Architect Mode)**:
+   - If this issue is large, multifaceted, or contains multiple independent parts:
+     Do NOT try to solve everything in one single run.
+     Instead:
+     a) Break the task down into clear, self-contained sub-issues.
+     b) Create each sub-issue using GitHub CLI:
+        \`gh issue create --repo ${GITHUB_REPO} --title "<Subtask title>" --body "Part of #${ISSUE_NUMBER}: <details>" --label "ai:task"\`
+     c) In this parent issue, post a summary comment listing all created sub-issues.
+     d) If all sub-tasks are delegated and no immediate code changes are needed on this issue, close this issue or add \`ai:done\`.
+
+2. **Implementation Mode (Focused Code Changes)**:
+   - If this issue is a focused, actionable task:
+     a) Implement the smallest correct change satisfying the requirements.
+     b) Run tests or validation commands before committing.
+     c) Commit on \`${BRANCH}\` with a clear message.
+     d) Push: \`git push -u origin ${BRANCH}\`.
+     e) Open a PR against \`main\`:
+        \`gh pr create --repo ${GITHUB_REPO} --base main --head ${BRANCH} --title "AI: issue #${ISSUE_NUMBER} - ${TITLE}" --body "Closes #${ISSUE_NUMBER}"\`
+     f) Merge the PR:
+        \`gh pr merge --repo ${GITHUB_REPO} --squash --delete-branch --admin\`
+     g) Comment with results and close the issue.
+
+3. **Discussion / Blocker Mode**:
+   - If clarification is needed or you are genuinely blocked:
+     Leave a clear comment, add label \`ai:blocked\`, remove \`ai:task\`, and stop.
+
+## Issue Details:
+EOF
+  cat "$ISSUE_MD"
+} > "$PROMPT_FILE"
+
+# -----------------------------------------------------------------------------
+# 4. Run OpenCode with fallback
+# -----------------------------------------------------------------------------
+MODEL_OK=0
+IFS=',' read -r -a MODEL_LIST <<< "$MODELS"
+for RAW_MODEL in "${MODEL_LIST[@]}"; do
+  MODEL="$(printf '%s' "$RAW_MODEL" | xargs)"
+  [[ -z "$MODEL" ]] && continue
+  log "Running OpenCode with model: ${MODEL}"
+  if opencode run --standalone --auto --format json \
+      --model "$MODEL" \
+      --title "Issue #${ISSUE_NUMBER}: ${TITLE}" \
+      "$(cat "$PROMPT_FILE")" > "$RESULT_FILE" 2> "$LOG_FILE"; then
+    MODEL_OK=1
+    break
+  fi
+  log "Model ${MODEL} failed or returned error."
+done
+
+if [[ "$MODEL_OK" -ne 1 ]]; then
+  log "Notice: OpenCode completed with non-zero exit code or all models were attempted."
+fi
+
+# -----------------------------------------------------------------------------
+# 5. Verify & Finalize (Safety Net)
+# -----------------------------------------------------------------------------
+# Check if issue is already closed (e.g. by architect/subtask decomposition)
+CURRENT_STATE="$(gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPO" --json state --jq '.state' 2>/dev/null || echo OPEN)"
+if [[ "$CURRENT_STATE" == "CLOSED" ]]; then
+  log "Issue #${ISSUE_NUMBER} was closed by the agent."
+  add_label "ai:done"
+  remove_label "ai:blocked"
+  remove_label "ai:needs-human"
+  remove_label "ai:failed"
+  exit 0
+fi
+
+if ! git diff --quiet || ! git diff --cached --quiet; then
+  git add -A
+  git commit -m "AI: address issue #${ISSUE_NUMBER}" >/dev/null 2>&1 || true
+fi
+
+if git log --oneline "origin/main..HEAD" 2>/dev/null | grep -q .; then
+  log "Pushing branch ${BRANCH}..."
+  git push -u origin "$BRANCH" >/dev/null 2>&1 || log "Push failed"
+fi
+
+if [[ -n "$TEST_COMMAND" ]]; then
+  log "Running tests: ${TEST_COMMAND}"
+  if ! bash -lc "$TEST_COMMAND" >/tmp/test.log 2>&1; then
+    comment "Tests failed for issue #${ISSUE_NUMBER}. Aborting auto-merge.
+
+\`\`\`
+$(tail -c 2500 /tmp/test.log)
+\`\`\`"
+    add_label "ai:failed"
+    add_label "ai:needs-human"
+    exit 1
+  fi
+fi
+
+ISSUE_STATE="$(gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPO" --json state --jq '.state' 2>/dev/null || echo OPEN)"
+MERGED_PR="$(gh pr list --repo "$GITHUB_REPO" --state merged --search "issue #${ISSUE_NUMBER} in:title" --json number --jq '.[0].number // empty' 2>/dev/null || true)"
+
+if [[ "$ISSUE_STATE" != "CLOSED" && -z "$MERGED_PR" ]]; then
+  PR_NUMBER="$(gh pr list --repo "$GITHUB_REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty' 2>/dev/null || true)"
+
+  if [[ -z "$PR_NUMBER" ]] && git log --oneline "origin/main..HEAD" 2>/dev/null | grep -q .; then
+    log "Creating PR..."
+    gh pr create --repo "$GITHUB_REPO" --base main --head "$BRANCH" \
+      --title "AI: issue #${ISSUE_NUMBER} - ${TITLE}" \
+      --body "Closes #${ISSUE_NUMBER}
+
+Automated change by AI agent." >/dev/null 2>&1 || true
+    PR_NUMBER="$(gh pr list --repo "$GITHUB_REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty' 2>/dev/null || true)"
+  fi
+
+  if [[ -n "$PR_NUMBER" ]]; then
+    log "Merging PR #${PR_NUMBER}..."
+    gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPO" --squash --delete-branch --admin >/dev/null 2>&1 || true
+    PR_STATE="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPO" --json state --jq '.state' 2>/dev/null || echo OPEN)"
+    if [[ "$PR_STATE" == "MERGED" ]]; then
+      comment "Merged PR #${PR_NUMBER} for this issue. Branch deleted."
+      add_label "ai:done"
+      gh issue close "$ISSUE_NUMBER" --repo "$GITHUB_REPO" >/dev/null 2>&1 || true
+      ISSUE_STATE="CLOSED"
+    fi
+  fi
+fi
+
+if [[ "$ISSUE_STATE" == "CLOSED" || -n "$MERGED_PR" ]]; then
+  log "Issue #${ISSUE_NUMBER} completed successfully."
+  add_label "ai:done"
+  remove_label "ai:blocked"
+  remove_label "ai:needs-human"
+  remove_label "ai:failed"
+  exit 0
+fi
+
+log "Agent run ended without closing the issue."
+add_label "ai:failed"
+add_label "ai:needs-human"
+remove_label "ai:task"
+exit 1

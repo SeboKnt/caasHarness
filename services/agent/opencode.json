@@ -1,0 +1,64 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "freellmapi/fusion",
+  "update": "disable",
+  "providers": {
+    "freellmapi": {
+      "name": "FreeLLMAPI",
+      "env": ["FREELLMAPI_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "{env:FREELMAPI_BASE_URL}",
+        "headerTimeout": 300000,
+        "chunkTimeout": 300000
+      },
+      "headers": {
+        "X-Serverless-Authorization": "Bearer {env:GOOGLE_ID_TOKEN}"
+      },
+      "models": {
+        "fusion": {
+          "name": "Fusion",
+          "capabilities": { "tools": true },
+          "limit": { "context": 104857, "output": 8192 }
+        },
+        "auto": {
+          "name": "Auto",
+          "capabilities": { "tools": true },
+          "limit": { "context": 104857, "output": 8192 }
+        }
+      }
+    }
+  },
+  "permissions": [
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "edit", "resource": "*", "effect": "allow" },
+    { "action": "glob", "resource": "*", "effect": "allow" },
+    { "action": "grep", "resource": "*", "effect": "allow" },
+    { "action": "shell", "resource": "*", "effect": "allow" },
+    { "action": "webfetch", "resource": "*", "effect": "allow" },
+    { "action": "question", "resource": "*", "effect": "deny" },
+
+    { "action": "external_directory", "resource": "*", "effect": "deny" },
+    { "action": "read", "resource": "**/.env", "effect": "deny" },
+    { "action": "read", "resource": "**/.env.*", "effect": "deny" },
+    { "action": "read", "resource": "**/secrets/**", "effect": "deny" },
+    { "action": "read", "resource": "**/*credentials*", "effect": "deny" },
+    { "action": "edit", "resource": "**/.env", "effect": "deny" },
+    { "action": "edit", "resource": "**/.env.*", "effect": "deny" },
+    { "action": "edit", "resource": "**/secrets/**", "effect": "deny" },
+
+    { "action": "shell", "resource": "sudo *", "effect": "deny" },
+    { "action": "shell", "resource": "gcloud *", "effect": "deny" },
+    { "action": "shell", "resource": "gsutil *", "effect": "deny" },
+    { "action": "shell", "resource": "kubectl *", "effect": "deny" },
+    { "action": "shell", "resource": "terraform *", "effect": "deny" },
+    { "action": "shell", "resource": "rm -rf /", "effect": "deny" },
+    { "action": "shell", "resource": "rm -rf /*", "effect": "deny" },
+    { "action": "shell", "resource": "*169.254.169.254*", "effect": "deny" },
+    { "action": "shell", "resource": "*metadata.google.internal*", "effect": "deny" },
+    { "action": "shell", "resource": "git push --force*", "effect": "deny" },
+    { "action": "shell", "resource": "git push -f*", "effect": "deny" },
+    { "action": "shell", "resource": "git reset --hard *", "effect": "deny" },
+    { "action": "shell", "resource": "git clean -*", "effect": "deny" }
+  ]
+}

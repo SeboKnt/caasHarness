@@ -1,0 +1,53 @@
+FROM node:22-bookworm-slim
+
+# OpenCode V2 is shipped as a self-contained binary, not the npm package.
+ARG OPENCODE_VERSION=v2.5.1
+ARG TARGETARCH
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV HOME=/home/agent
+ENV XDG_CONFIG_HOME=/home/agent/.config
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      git \
+      jq \
+      gh \
+      python3 \
+      python3-pip \
+      python3-venv \
+      ripgrep \
+      build-essential \
+      openssh-client \
+      unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+      arm64|aarch64) OC_ARCH=arm64 ;; \
+      *) OC_ARCH=x64 ;; \
+    esac; \
+    curl -fsSL -o /tmp/opencode.tar.gz \
+      "https://github.com/anomalyco/opencode/releases/download/${OPENCODE_VERSION}/opencode-linux-${OC_ARCH}.tar.gz"; \
+    tar -xzf /tmp/opencode.tar.gz -C /usr/local/bin; \
+    chmod +x /usr/local/bin/opencode; \
+    rm /tmp/opencode.tar.gz; \
+    opencode --version
+
+RUN useradd -m -u 10001 agent \
+    && mkdir -p /workspace /etc/opencode /home/agent/.config/opencode \
+    && chown -R agent:agent /workspace /home/agent
+
+# System-wide OpenCode config (Linux: /etc/opencode) plus the agent instructions.
+COPY opencode.json /etc/opencode/opencode.json
+COPY opencode.json /home/agent/.config/opencode/opencode.json
+COPY AGENTS.md /home/agent/.config/opencode/AGENTS.md
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh \
+    && chown -R agent:agent /home/agent/.config/opencode
+
+USER agent
+WORKDIR /workspace
+
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

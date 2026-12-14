@@ -1,0 +1,30 @@
+project_id  = "project-ecf5ff03-f941-4f63-a23"
+region      = "europe-west3" # Frankfurt
+environment = "dev"
+name_prefix = "ai-lab"
+
+# GitHub repo the agents work on. Issues labeled ai:task are the queue.
+github_repo = "SeboKnt/monkeyTogetherStrong"
+
+# Leave empty to use the FreeLLMAPI Cloud Run URL created by Terraform (+ /v1).
+freellmapi_base_url = ""
+
+# Google identities allowed to reach the private services.
+freellm_invoker_members    = ["user:sebastian.alxr@gmail.com"]
+dispatcher_invoker_members = ["user:sebastian.alxr@gmail.com"]
+dispatcher_invoker_emails  = ["sebastian.alxr@gmail.com"]
+
+# Cost controls.
+budget_amount_usd = 0
+billing_account   = ""
+
+# Dispatch cadence and concurrency.
+dispatch_schedule     = "*/2 * * * *"
+max_started_per_tick  = 2
+max_concurrent_jobs   = 2
+stale_running_minutes = 90
+agent_timeout_seconds = 3300
+opencode_models       = "freellmapi/fusion,freellmapi/auto"
+
+# Keep secrets out of Terraform state. build.sh uploads the versions.
+create_secret_versions = false
