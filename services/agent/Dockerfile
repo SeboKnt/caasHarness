@@ -21,6 +21,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential \
       openssh-client \
       unzip \
+      tmux \
+      screen \
+      htop \
+      procps \
+      sudo \
+      iputils-ping \
+      nano \
+      vim \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir pyjwt cryptography websockets --break-system-packages
 
@@ -43,7 +51,8 @@ RUN set -eux; \
     rm -rf /tmp/tmate*; \
     tmate -V
 
-RUN useradd -m -u 10001 agent \
+RUN useradd -m -u 10001 -s /bin/bash agent \
+    && echo "agent ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers \
     && mkdir -p /workspace /etc/opencode /home/agent/.config/opencode \
     && chown -R agent:agent /workspace /home/agent
 

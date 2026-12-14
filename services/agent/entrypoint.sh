@@ -247,6 +247,7 @@ if [[ ! -d ".git" ]]; then
   log "Cloning ${GITHUB_REPO} to ${CLONE_TARGET}..."
   gh repo clone "$GITHUB_REPO" "$CLONE_TARGET" -- --depth=50
   cd "$CLONE_TARGET"
+  ln -sfn "$CLONE_TARGET" /workspace/repo 2>/dev/null || true
 fi
 
 git config user.name "AI Lab Agent"
@@ -314,11 +315,27 @@ for RAW_MODEL in "${MODEL_LIST[@]}"; do
   [[ -z "$MODEL" ]] && continue
   log "Running OpenCode with model: ${MODEL} (timeout: ${OPENCODE_TIMEOUT})"
   set +e
-  timeout "${OPENCODE_TIMEOUT}" opencode run --standalone --auto --format json \
-      --model "$MODEL" \
-      --title "Issue #${ISSUE_NUMBER}: ${TITLE}" \
-      "$(cat "$PROMPT_FILE")" 2>&1 | tee /tmp/opencode-run.log
-  EXIT_CODE=${PIPESTATUS[0]}
+  if command -v tmux >/dev/null 2>&1; then
+    # Run in a tmux session named 'opencode' so users can attach anytime via `tmux attach -t opencode`
+    tmux kill-session -t opencode 2>/dev/null || true
+    tmux new-session -d -s opencode "timeout ${OPENCODE_TIMEOUT} opencode run --standalone --auto --format json --model '${MODEL}' --title 'Issue #${ISSUE_NUMBER}: ${TITLE}' '$(cat "$PROMPT_FILE")' 2>&1 | tee /tmp/opencode-run.log; echo \$? > /tmp/opencode-exit"
+
+    # Stream the output log in real-time to stdout/stderr for Cloud Logging
+    ( tail -f -n 0 /tmp/opencode-run.log 2>/dev/null ) &
+    TAIL_PID=$!
+
+    while tmux has-session -t opencode 2>/dev/null; do
+      sleep 1
+    done
+    kill "$TAIL_PID" 2>/dev/null || true
+    EXIT_CODE=$(cat /tmp/opencode-exit 2>/dev/null || echo 1)
+  else
+    timeout "${OPENCODE_TIMEOUT}" opencode run --standalone --auto --format json \
+        --model "$MODEL" \
+        --title "Issue #${ISSUE_NUMBER}: ${TITLE}" \
+        "$(cat "$PROMPT_FILE")" 2>&1 | tee /tmp/opencode-run.log
+    EXIT_CODE=${PIPESTATUS[0]}
+  fi
   set -e
 
   if [[ "$EXIT_CODE" -eq 0 ]]; then
