@@ -206,15 +206,19 @@ def active_executions(client: run_v2.JobsClient) -> int:
     return active
 
 
-def start_job(client: run_v2.JobsClient, issue_number: int) -> None:
+def start_job(client: run_v2.JobsClient, issue_number: int, repo: str | None = None) -> None:
+    env_vars = [
+        {"name": "ISSUE_NUMBER", "value": str(issue_number)},
+    ]
+    if repo:
+        env_vars.append({"name": "GITHUB_REPO", "value": repo})
+
     request = {
         "name": job_resource_name(),
         "overrides": {
             "container_overrides": [
                 {
-                    "env": [
-                        {"name": "ISSUE_NUMBER", "value": str(issue_number)},
-                    ]
+                    "env": env_vars
                 }
             ]
         },
@@ -269,6 +273,38 @@ def verify_caller(request: Request) -> str:
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok", "repo": GITHUB_REPO, "job": AGENT_JOB_NAME}
+
+
+@app.post("/webhook")
+async def github_webhook(request: Request) -> dict:
+    try:
+        payload = await request.json()
+    except Exception:
+        return {"status": "error", "message": "invalid json"}
+
+    action = payload.get("action")
+    issue = payload.get("issue")
+    repository = payload.get("repository")
+
+    if not (issue and repository):
+        return {"status": "ignored", "reason": "no issue or repo"}
+
+    if action not in {"opened", "labeled"}:
+        return {"status": "ignored", "action": action}
+
+    labels = {l["name"] for l in issue.get("labels", [])}
+    if not (labels & {"ai:task", "ai-cloud-run", "ai:cloud-run"}):
+        return {"status": "ignored", "reason": "no matching ai label"}
+
+    repo_name = repository["full_name"]
+    issue_number = issue["number"]
+
+    try:
+        client = cloud_run_client()
+        start_job(client, issue_number, repo_name)
+        return {"status": "ok", "started": True, "repo": repo_name, "issue": issue_number}
+    except Exception as exc:
+        return {"status": "error", "detail": str(exc)}
 
 
 @app.post("/tick")
