@@ -637,35 +637,64 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     </div>
   </div>
 
-  <!-- Manual Launch Modal -->
+  <!-- Launch Modal -->
   <div id="launch-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4">
-    <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="toggleLaunchModal()"></div>
+    <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeLaunchModal()"></div>
     <div class="relative bg-slate-900 border border-slate-800 rounded-xl max-w-md w-full p-6 shadow-2xl space-y-4">
-      <h3 class="text-lg font-bold text-white flex items-center gap-2">
-        <span>🚀</span> Worker Manuell Starten
-      </h3>
-      <p class="text-xs text-slate-400">
-        Starte einen Cloud Run Worker direkt auf einem Repository und einer Issue-Nummer.
-      </p>
-      <div class="space-y-3 pt-2">
+      <!-- Tabs -->
+      <div class="flex border-b border-slate-800 pb-2 gap-2">
+        <button id="modal-tab-shell-btn" onclick="switchModalTab('shell')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 bg-emerald-600 text-white cursor-pointer">
+          <span>⚡</span> Interaktive Shell
+        </button>
+        <button id="modal-tab-issue-btn" onclick="switchModalTab('issue')" class="px-3 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1.5 text-slate-400 hover:text-white cursor-pointer">
+          <span>📋</span> GitHub Issue
+        </button>
+      </div>
+
+      <!-- Shell Mode Content -->
+      <div id="modal-shell-content" class="space-y-3">
+        <p class="text-xs text-slate-400 leading-relaxed">
+          Startet sofort einen Worker auf Cloud Run und verbindet dich direkt mit der interaktiven Bash-Konsole mit <strong>OpenCode</strong>, Git und allen Entwicklertools.
+        </p>
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-1">
+            GitHub Repository <span class="text-slate-500 font-normal">(optional — wird automatisch geklont)</span>
+          </label>
+          <input type="text" id="launch-shell-repo" placeholder="SeboKnt/monkeyEvolution (oder leer lassen)" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500">
+        </div>
+        <div class="bg-emerald-950/20 border border-emerald-800/30 rounded-lg p-3 text-xs text-emerald-300 space-y-1">
+          <div class="font-semibold flex items-center gap-1"><span>💡</span> Kein GitHub Issue erforderlich</div>
+          <div class="text-slate-400">Das Terminal öffnet sich nach dem Start direkt. Du sagst dem Agenten einfach in der Shell, was er tun soll (z. B. <code class="text-emerald-400">opencode "..."</code>).</div>
+        </div>
+      </div>
+
+      <!-- Issue Mode Content -->
+      <div id="modal-issue-content" class="space-y-3 hidden">
+        <p class="text-xs text-slate-400 leading-relaxed">
+          Startet den autonomen Agenten auf einem GitHub Issue. Der Agent bearbeitet das Issue, erstellt einen PR und schließt es.
+        </p>
         <div>
           <label class="block text-xs font-semibold text-slate-300 mb-1">GitHub Repository (owner/repo)</label>
-          <input type="text" id="launch-repo" placeholder="SeboKnt/monkeyEvolution" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500">
+          <input type="text" id="launch-issue-repo" placeholder="SeboKnt/monkeyEvolution" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500">
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-300 mb-1">Issue Nummer</label>
-          <input type="number" id="launch-issue" placeholder="4" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500">
+          <input type="number" id="launch-issue-number" placeholder="4" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500">
         </div>
         <div class="flex items-center gap-2 pt-1">
-          <input type="checkbox" id="launch-debug" class="rounded bg-slate-950 border-slate-700 text-blue-600 focus:ring-0 cursor-pointer">
-          <label for="launch-debug" class="text-xs text-slate-300 select-none cursor-pointer">
-            🛠️ <strong>Debug-Modus:</strong> Container 15 Min offen halten (zum Reingehen)
+          <input type="checkbox" id="launch-issue-debug" class="rounded bg-slate-950 border-slate-700 text-blue-600 focus:ring-0 cursor-pointer">
+          <label for="launch-issue-debug" class="text-xs text-slate-300 select-none cursor-pointer">
+            🛠️ <strong>Debug-Modus:</strong> Container 15 Min offen halten
           </label>
         </div>
       </div>
-      <div class="flex justify-end gap-2 pt-4">
-        <button onclick="toggleLaunchModal()" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-lg transition">Abbrechen</button>
-        <button onclick="submitLaunch()" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-lg transition">Worker Starten</button>
+
+      <!-- Actions -->
+      <div class="flex justify-end gap-2 pt-3 border-t border-slate-800">
+        <button onclick="closeLaunchModal()" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-lg transition cursor-pointer">Abbrechen</button>
+        <button id="modal-submit-btn" onclick="submitLaunch()" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition cursor-pointer flex items-center gap-1.5">
+          <span>⚡</span> Shell Starten
+        </button>
       </div>
     </div>
   </div>
