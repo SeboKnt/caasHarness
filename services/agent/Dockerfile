@@ -21,7 +21,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential \
       openssh-client \
       unzip \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir pyjwt cryptography --break-system-packages
 
 RUN set -eux; \
     case "${TARGETARCH:-$(dpkg --print-architecture)}" in \

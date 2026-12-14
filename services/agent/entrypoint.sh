@@ -9,9 +9,69 @@ log() { printf '[agent %s] %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 
 : "${ISSUE_NUMBER:?ISSUE_NUMBER is required}"
 : "${GITHUB_REPO:?GITHUB_REPO is required (owner/name)}"
-: "${GITHUB_TOKEN:?GITHUB_TOKEN is required}"
 
-export GITHUB_TOKEN="${DYNAMIC_GITHUB_TOKEN:-$GITHUB_TOKEN}"
+# -----------------------------------------------------------------------------
+# GitHub App Authentication (if GITHUB_APP_ID & GITHUB_APP_PRIVATE_KEY present)
+# -----------------------------------------------------------------------------
+if [[ -n "${GITHUB_APP_ID:-}" && -n "${GITHUB_APP_PRIVATE_KEY:-}" ]]; then
+  log "Generating GitHub App installation token for ${GITHUB_REPO}..."
+  APP_TOKEN="$(python3 - <<'PY' || true
+import os, sys, time, json, urllib.request
+try:
+    import jwt
+except ImportError:
+    sys.exit(0)
+
+app_id = os.environ.get("GITHUB_APP_ID")
+private_key = os.environ.get("GITHUB_APP_PRIVATE_KEY")
+repo = os.environ.get("GITHUB_REPO")
+if not (app_id and private_key and repo):
+    sys.exit(0)
+
+now = int(time.time())
+payload = {"iat": now - 60, "exp": now + 600, "iss": app_id}
+encoded_jwt = jwt.encode(payload, private_key, algorithm="RS256")
+
+req = urllib.request.Request(
+    f"https://api.github.com/repos/{repo}/installation",
+    headers={
+        "Authorization": f"Bearer {encoded_jwt}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "caasHarness-App"
+    }
+)
+try:
+    with urllib.request.urlopen(req) as resp:
+        inst_id = json.loads(resp.read().decode())["id"]
+except Exception:
+    sys.exit(0)
+
+token_req = urllib.request.Request(
+    f"https://api.github.com/app/installations/{inst_id}/access_tokens",
+    headers={
+        "Authorization": f"Bearer {encoded_jwt}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "caasHarness-App"
+    },
+    data=b"{}"
+)
+try:
+    with urllib.request.urlopen(token_req) as resp:
+        print(json.loads(resp.read().decode())["token"])
+except Exception:
+    sys.exit(0)
+PY
+)"
+  if [[ -n "$APP_TOKEN" ]]; then
+    DYNAMIC_GITHUB_TOKEN="$APP_TOKEN"
+    log "GitHub App token generated successfully."
+  fi
+fi
+
+export GITHUB_TOKEN="${DYNAMIC_GITHUB_TOKEN:-${GITHUB_TOKEN:-}}"
+: "${GITHUB_TOKEN:?GITHUB_TOKEN or GitHub App credentials are required}"
 export GH_TOKEN="$GITHUB_TOKEN"
 export PYTHONUNBUFFERED=1
 export GIT_TERMINAL_PROMPT=0
