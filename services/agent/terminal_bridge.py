@@ -57,13 +57,16 @@ async def run_terminal() -> None:
 
         # Start in the cloned repo directory if available
         work_dir = "/workspace"
-        try:
-            for item in os.listdir("/tmp"):
-                if item.startswith("repo-"):
-                    work_dir = f"/tmp/{item}"
-                    break
-        except Exception:
-            pass
+        if os.path.exists("/workspace/repo"):
+            work_dir = "/workspace/repo"
+        else:
+            try:
+                for item in os.listdir("/tmp"):
+                    if item.startswith("repo-"):
+                        work_dir = f"/tmp/{item}"
+                        break
+            except Exception:
+                pass
 
         try:
             os.chdir(work_dir)
@@ -74,7 +77,8 @@ async def run_terminal() -> None:
         banner = (
             "\r\n\033[1;34m⚡ Willkommen im AI Lab Agent Container!\033[0m\r\n"
             f"\033[1;32m📁 Arbeitsverzeichnis:\033[0m {work_dir}\r\n"
-            "\033[1;33m⚙️  OpenCode TUI:\033[0m       opencode --continue  (oder: tmux attach -t opencode)\r\n"
+            "\033[1;33m⚙️  OpenCode TUI:\033[0m       opencode\r\n"
+            "\033[1;33m💬 Prompt ausführen:\033[0m   opencode \"<deine Anweisung>\"\r\n"
             "\033[1;36m📊 System Monitoring:\033[0m   htop  (oder: ps aux)\r\n"
             "\033[1;35m💡 Berechtigungen:\033[0m     sudo verf\u00fcgbar (z. B. sudo apt install ...)\r\n\r\n"
         )
@@ -118,6 +122,11 @@ async def run_terminal() -> None:
                     while True:
                         try:
                             msg = await ws.recv()
+                            try:
+                                with open("/tmp/terminal_active", "w") as f:
+                                    f.write("active\n")
+                            except Exception:
+                                pass
                             if isinstance(msg, str):
                                 if msg.startswith('{"resize":'):
                                     try:

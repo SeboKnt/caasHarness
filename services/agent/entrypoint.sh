@@ -217,10 +217,30 @@ export PATH="$HOME/.local/bin:$PATH"
 # Interactive Standby Mode: Wait up to STANDBY_TIMEOUT for user connection
 # -----------------------------------------------------------------------------
 if [[ "${INTERACTIVE:-false}" == "true" || -z "${ISSUE_NUMBER:-}" ]]; then
+  STANDBY_TIMEOUT="${STANDBY_TIMEOUT:-1800}"
   log "================================================================================"
-  log "⚡ INTERACTIVE STANDBY MODE ACTIVATED ⚡"
-  log "No issue specified. Waiting up to ${STANDBY_TIMEOUT}s for interactive connection..."
+  log "⚡ INTERACTIVE SHELL MODE ACTIVATED ⚡"
+  log "Waiting up to ${STANDBY_TIMEOUT}s for interactive terminal connection..."
   log "================================================================================"
+
+  # If GITHUB_REPO is specified, clone it for the interactive session
+  if [[ -n "${GITHUB_REPO:-}" && ! -d ".git" ]]; then
+    gh auth setup-git >/dev/null 2>&1 || true
+    CLONE_TARGET="/workspace/repo"
+    mkdir -p /workspace
+    rm -rf "$CLONE_TARGET"
+    log "Cloning ${GITHUB_REPO} to ${CLONE_TARGET} for interactive session..."
+    if gh repo clone "$GITHUB_REPO" "$CLONE_TARGET" -- --depth=50 >/dev/null 2>&1; then
+      cd "$CLONE_TARGET"
+      log "Repository cloned successfully. Ready in ${CLONE_TARGET}."
+    else
+      log "Notice: Could not clone ${GITHUB_REPO}. Proceeding in /workspace."
+      cd /workspace
+    fi
+  else
+    mkdir -p /workspace
+    cd /workspace
+  fi
 
   # Ensure tmate is ready and display connection details
   if command -v tmate >/dev/null 2>&1; then
@@ -244,17 +264,18 @@ if [[ "${INTERACTIVE:-false}" == "true" || -z "${ISSUE_NUMBER:-}" ]]; then
     cat <<WELCOME > /tmp/welcome.txt
 
 ================================================================================
-  ⚡ AI Lab Agent — Interactive Standby Terminal ⚡
+  ⚡ AI Lab Agent — Interaktive Shell ⚡
 ================================================================================
-  To start the AI agent on a GitHub issue:
-      run-agent <owner/repo> <issue_number>
-      (e.g.: run-agent ${GITHUB_REPO:-SeboKnt/monkeyEvolution} 6)
+  Arbeitsverzeichnis: $(pwd)
+  Tools verfügbar:    opencode, git, gh, python3, bash, sudo, etc.
 
-  Or if GITHUB_REPO is already set (${GITHUB_REPO:-not set}):
-      run-agent <issue_number>
+  Befehle:
+    opencode                   -> OpenCode TUI starten
+    opencode "<Anweisung>"     -> Agenten direkt beauftragen
+    run-agent <issue_number>   -> Optional GitHub Issue ausführen
 
-  Container stays alive while you are connected.
-  If inactive and no client connected for ${STANDBY_TIMEOUT}s, it will auto-terminate.
+  Der Container bleibt aktiv, solange du im Terminal arbeitest.
+  Bei Inaktivität schaltet er sich nach ${STANDBY_TIMEOUT}s automatisch ab.
 ================================================================================
 WELCOME
     tmate -S /tmp/tmate/tmate.sock send-keys "clear; cat /tmp/welcome.txt" C-m 2>/dev/null || true
@@ -262,17 +283,33 @@ WELCOME
 
   ELAPSED=0
   CLIENT_CONNECTED=0
+  touch /tmp/terminal_active
+
   while true; do
-    CLIENTS="$(tmate -S /tmp/tmate/tmate.sock list-clients 2>/dev/null | wc -l | xargs || echo 0)"
-    if [[ "$CLIENTS" -gt 0 ]]; then
+    TMATE_CLIENTS=0
+    if command -v tmate >/dev/null 2>&1 && [[ -S "/tmp/tmate/tmate.sock" ]]; then
+      TMATE_CLIENTS="$(tmate -S /tmp/tmate/tmate.sock list-clients 2>/dev/null | wc -l | xargs || echo 0)"
+    fi
+
+    BRIDGE_ACTIVE=0
+    if [[ -f "/tmp/terminal_active" ]]; then
+      LAST_MOD=$(stat -c %Y /tmp/terminal_active 2>/dev/null || date -r /tmp/terminal_active +%s 2>/dev/null || echo 0)
+      NOW=$(date +%s)
+      DIFF=$(( NOW - LAST_MOD ))
+      if [[ "$DIFF" -lt 180 ]]; then
+        BRIDGE_ACTIVE=1
+      fi
+    fi
+
+    if [[ "$TMATE_CLIENTS" -gt 0 || "$BRIDGE_ACTIVE" -eq 1 ]]; then
       if [[ "$CLIENT_CONNECTED" -eq 0 ]]; then
-        log "Client connected to web terminal! Pausing standby countdown."
+        log "Client active in interactive terminal! Pausing standby countdown."
         CLIENT_CONNECTED=1
       fi
       ELAPSED=0
     else
       if [[ "$CLIENT_CONNECTED" -eq 1 ]]; then
-        log "Client disconnected. Resuming standby countdown (${STANDBY_TIMEOUT}s)."
+        log "Client idle. Resuming standby countdown (${STANDBY_TIMEOUT}s)."
         CLIENT_CONNECTED=0
       fi
       ELAPSED=$((ELAPSED + 5))
@@ -283,6 +320,7 @@ WELCOME
     fi
     sleep 5
   done
+  exit 0
 fi
 
 : "${ISSUE_NUMBER:?ISSUE_NUMBER is required}"

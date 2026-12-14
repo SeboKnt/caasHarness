@@ -68,14 +68,22 @@ def job_resource_name() -> str:
     return f"projects/{GCP_PROJECT_ID}/locations/{GCP_REGION}/jobs/{AGENT_JOB_NAME}"
 
 
-def start_job(client: run_v2.JobsClient, issue_number: int, repo: str | None = None, debug_hold: bool = False) -> None:
-    env_vars = [
-        {"name": "ISSUE_NUMBER", "value": str(issue_number)},
-    ]
+def start_job(
+    client: run_v2.JobsClient,
+    issue_number: int | None = None,
+    repo: str | None = None,
+    debug_hold: bool = False,
+    interactive: bool = False,
+) -> None:
+    env_vars = []
+    if issue_number is not None:
+        env_vars.append({"name": "ISSUE_NUMBER", "value": str(issue_number)})
     if repo:
         env_vars.append({"name": "GITHUB_REPO", "value": repo})
     if debug_hold:
         env_vars.append({"name": "DEBUG_HOLD", "value": "true"})
+    if interactive or issue_number is None:
+        env_vars.append({"name": "INTERACTIVE", "value": "true"})
 
     request = {
         "name": job_resource_name(),
@@ -184,8 +192,8 @@ def get_recent_executions(limit: int = 25) -> list[dict]:
             executions.append({
                 "name": name,
                 "status": status,
-                "repo": repo or "Unknown",
-                "issue": issue or "N/A",
+                "repo": repo or "Ad-hoc Shell",
+                "issue": issue or "Shell",
                 "created_at": created_iso,
                 "completed_at": completed_iso,
                 "duration_seconds": duration_sec,
@@ -367,15 +375,39 @@ async def api_launch(request: Request) -> dict:
     if not check_dashboard_auth(request):
         raise HTTPException(status_code=401, detail="Authentication required")
     data = await request.json()
-    repo = data.get("repo", "").strip()
-    issue_str = str(data.get("issue", "")).strip()
+    repo = data.get("repo", "").strip() or None
+    issue_raw = data.get("issue")
+    issue_str = str(issue_raw).strip() if issue_raw is not None else ""
+    interactive = bool(data.get("interactive", False))
     debug_hold = bool(data.get("debug", False))
-    if not (repo and issue_str and issue_str.isdigit()):
-        raise HTTPException(status_code=400, detail="Valid repo and issue number required")
 
-    client = cloud_run_client()
-    start_job(client, int(issue_str), repo, debug_hold=debug_hold)
-    return {"status": "ok", "started": True, "repo": repo, "issue": int(issue_str)}
+    issue_number = None
+    if issue_str:
+        if not issue_str.isdigit():
+            raise HTTPException(status_code=400, detail="Issue-Nummer muss eine Zahl sein")
+        issue_number = int(issue_str)
+
+    if not interactive and issue_number is None:
+        interactive = True
+
+    try:
+        client = cloud_run_client()
+        start_job(
+            client,
+            issue_number=issue_number,
+            repo=repo,
+            debug_hold=debug_hold,
+            interactive=interactive,
+        )
+        return {
+            "status": "ok",
+            "started": True,
+            "repo": repo or "Ad-hoc Shell",
+            "issue": issue_number,
+            "interactive": interactive,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @app.post("/webhook")
@@ -467,8 +499,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
 
       <div class="flex items-center gap-3">
-        <button onclick="toggleLaunchModal()" class="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-lg shadow-sm transition flex items-center gap-1.5">
-          <span>🚀</span> Worker Manuell Starten
+        <button onclick="openLaunchModal('shell')" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg shadow-sm shadow-emerald-500/20 transition flex items-center gap-1.5 cursor-pointer">
+          <span>⚡</span> Ad-hoc Shell Starten
+        </button>
+        <button onclick="openLaunchModal('issue')" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-lg border border-slate-700 transition flex items-center gap-1.5 cursor-pointer">
+          <span>📋</span> Issue Worker
         </button>
         <button onclick="fetchStatus()" class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-lg border border-slate-700 transition flex items-center gap-1.5">
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
