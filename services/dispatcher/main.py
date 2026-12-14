@@ -744,27 +744,37 @@ DASHBOARD_HTML = """<!DOCTYPE html>
               Aktuell laufen keine Worker. Alles ruhig im Swarm.
             </div>`;
         } else {
-          activeContainer.innerHTML = data.running.map(w => `
-            <div class="bg-slate-900 border border-blue-500/30 rounded-xl p-5 shadow-lg shadow-blue-500/5 relative overflow-hidden">
-              <div class="absolute top-0 right-0 w-24 h-24 bg-blue-500/5 rounded-full blur-2xl"></div>
+          activeContainer.innerHTML = data.running.map(w => {
+            const isShell = !w.issue || w.issue === 'Shell' || w.issue === 'N/A';
+            const isFreeWorkspace = !w.repo || w.repo === 'Ad-hoc Shell' || w.repo === 'Unknown';
+
+            const repoDisplay = !isFreeWorkspace
+              ? `<a href="https://github.com/${w.repo}" target="_blank" class="text-sm font-semibold text-white hover:text-blue-400 transition flex items-center gap-1.5">
+                   <svg class="w-4 h-4 text-slate-400" fill="currentColor" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/></svg>
+                   ${w.repo}
+                 </a>`
+              : `<div class="text-sm font-semibold text-emerald-400 flex items-center gap-1.5"><span>💻</span> Ad-hoc Shell (/workspace)</div>`;
+
+            const issueDisplay = !isShell
+              ? `<a href="https://github.com/${w.repo}/issues/${w.issue}" target="_blank" class="text-xs text-slate-300 hover:text-white transition">Issue <span class="font-bold text-white">#${w.issue}</span></a>`
+              : `<span class="text-xs text-emerald-300 font-medium flex items-center gap-1">⚡ Interaktive Shell (Direktbefehle)</span>`;
+
+            return `
+            <div class="bg-slate-900 border ${isShell ? 'border-emerald-500/40 shadow-emerald-500/5' : 'border-blue-500/30 shadow-blue-500/5'} rounded-xl p-5 shadow-lg relative overflow-hidden">
+              <div class="absolute top-0 right-0 w-24 h-24 ${isShell ? 'bg-emerald-500/5' : 'bg-blue-500/5'} rounded-full blur-2xl"></div>
               <div class="flex justify-between items-start">
-                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20">
-                  <span class="w-2 h-2 rounded-full bg-blue-400 live-pulse"></span>
-                  LÄUFT GERADE
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold ${isShell ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-blue-500/10 text-blue-400 border border-blue-500/20'}">
+                  <span class="w-2 h-2 rounded-full ${isShell ? 'bg-emerald-400' : 'bg-blue-400'} live-pulse"></span>
+                  ${isShell ? 'SHELL BEREIT' : 'LÄUFT GERADE'}
                 </span>
-                <span class="text-xs font-mono text-blue-300 font-semibold bg-blue-950/60 px-2 py-0.5 rounded border border-blue-800/40">
+                <span class="text-xs font-mono text-slate-300 font-semibold bg-slate-950/60 px-2 py-0.5 rounded border border-slate-800">
                   ⏱️ ${formatDuration(w.duration_seconds)}
                 </span>
               </div>
               <div class="mt-3">
-                <a href="https://github.com/${w.repo}" target="_blank" class="text-sm font-semibold text-white hover:text-blue-400 transition flex items-center gap-1.5">
-                  <svg class="w-4 h-4 text-slate-400" fill="currentColor" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/></svg>
-                  ${w.repo}
-                </a>
+                ${repoDisplay}
                 <div class="mt-1">
-                  <a href="https://github.com/${w.repo}/issues/${w.issue}" target="_blank" class="text-xs text-slate-300 hover:text-white transition">
-                    Issue <span class="font-bold text-white">#${w.issue}</span>
-                  </a>
+                  ${issueDisplay}
                 </div>
               </div>
               <div class="mt-4 pt-3 border-t border-slate-800 flex justify-between items-center text-xs">
@@ -781,7 +791,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                   </button>
                 </div>
               </div>
-            </div>`).join('');
+            </div>`;
+          }).join('');
         }
 
         // Render History Table
@@ -793,8 +804,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           else if (w.status === 'RUNNING') badge = '<span class="px-2 py-0.5 rounded text-xs font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20">RUNNING</span>';
           else badge = `<span class="px-2 py-0.5 rounded text-xs font-semibold bg-slate-700 text-slate-300">${w.status}</span>`;
 
-          const repoLink = w.repo !== 'Unknown' ? `<a href="https://github.com/${w.repo}" target="_blank" class="hover:text-blue-400 font-medium">${w.repo}</a>` : '<span class="text-slate-500">Unknown</span>';
-          const issueLink = w.issue !== 'N/A' && w.repo !== 'Unknown' ? `<a href="https://github.com/${w.repo}/issues/${w.issue}" target="_blank" class="hover:text-blue-400 font-mono font-semibold">#${w.issue}</a>` : '<span class="text-slate-500">-</span>';
+          const repoLink = (w.repo && w.repo !== 'Unknown' && w.repo !== 'Ad-hoc Shell')
+            ? `<a href="https://github.com/${w.repo}" target="_blank" class="hover:text-blue-400 font-medium">${w.repo}</a>`
+            : '<span class="text-slate-400 font-mono text-xs">Ad-hoc Shell</span>';
+          const issueLink = (w.issue && w.issue !== 'N/A' && w.issue !== 'Shell')
+            ? `<a href="https://github.com/${w.repo}/issues/${w.issue}" target="_blank" class="hover:text-blue-400 font-mono font-semibold">#${w.issue}</a>`
+            : '<span class="text-emerald-400 font-mono text-xs">Shell</span>';
 
           return `
             <tr class="hover:bg-slate-800/30 transition">
@@ -920,7 +935,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     async function openDrawer(executionName, repo, issue, isRunning, logUrl, initialTab = 'logs') {
       activeDrawerExecution = executionName;
       const drawer = document.getElementById('log-drawer');
-      document.getElementById('drawer-title').textContent = `${repo} #${issue}`;
+      const isShell = !issue || issue === 'Shell' || issue === 'N/A';
+      document.getElementById('drawer-title').textContent = isShell
+        ? `${repo || 'Ad-hoc'} (Live Shell)`
+        : `${repo} #${issue}`;
       document.getElementById('drawer-subtitle').textContent = executionName;
       document.getElementById('drawer-gcp-link').href = logUrl || '#';
       document.getElementById('drawer-logs').textContent = 'Lade Logs...';
@@ -986,39 +1004,113 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       }
     }
 
-    function toggleLaunchModal() {
+    let currentModalTab = 'shell';
+
+    function openLaunchModal(tab = 'shell') {
+      const modal = document.getElementById('launch-modal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+      switchModalTab(tab);
+    }
+
+    function closeLaunchModal() {
+      const modal = document.getElementById('launch-modal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    }
+
+    function toggleLaunchModal(tab = 'shell') {
       const modal = document.getElementById('launch-modal');
       if (modal.classList.contains('hidden')) {
-        modal.classList.remove('hidden');
-        modal.classList.add('flex');
-        const repoInput = document.getElementById('launch-repo');
-        if (repoInput) setTimeout(() => repoInput.focus(), 50);
+        openLaunchModal(tab);
       } else {
-        modal.classList.add('hidden');
-        modal.classList.remove('flex');
+        closeLaunchModal();
+      }
+    }
+
+    function switchModalTab(tab) {
+      currentModalTab = tab;
+      const shellBtn = document.getElementById('modal-tab-shell-btn');
+      const issueBtn = document.getElementById('modal-tab-issue-btn');
+      const shellContent = document.getElementById('modal-shell-content');
+      const issueContent = document.getElementById('modal-issue-content');
+      const submitBtn = document.getElementById('modal-submit-btn');
+
+      if (tab === 'shell') {
+        shellBtn.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 bg-emerald-600 text-white cursor-pointer';
+        issueBtn.className = 'px-3.5 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1.5 text-slate-400 hover:text-white cursor-pointer';
+        shellContent.classList.remove('hidden');
+        issueContent.classList.add('hidden');
+        submitBtn.className = 'px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition cursor-pointer flex items-center gap-1.5';
+        submitBtn.innerHTML = '<span>⚡</span> Shell Starten';
+        setTimeout(() => document.getElementById('launch-shell-repo').focus(), 50);
+      } else {
+        issueBtn.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 bg-blue-600 text-white cursor-pointer';
+        shellBtn.className = 'px-3.5 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1.5 text-slate-400 hover:text-white cursor-pointer';
+        issueContent.classList.remove('hidden');
+        shellContent.classList.add('hidden');
+        submitBtn.className = 'px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-lg transition cursor-pointer flex items-center gap-1.5';
+        submitBtn.innerHTML = '<span>🚀</span> Issue-Worker Starten';
+        setTimeout(() => document.getElementById('launch-issue-repo').focus(), 50);
       }
     }
 
     async function submitLaunch() {
-      const repo = document.getElementById('launch-repo').value.trim();
-      const issue = document.getElementById('launch-issue').value.trim();
-      const debug = document.getElementById('launch-debug').checked;
-      if (!repo || !issue) return alert("Bitte Repo und Issue angeben!");
+      const submitBtn = document.getElementById('modal-submit-btn');
+      submitBtn.disabled = true;
+      submitBtn.innerHTML = '<span>⏳</span> Starte...';
+
       try {
+        let payload = {};
+        if (currentModalTab === 'shell') {
+          const repo = document.getElementById('launch-shell-repo').value.trim();
+          payload = { interactive: true, repo: repo || null };
+        } else {
+          const repo = document.getElementById('launch-issue-repo').value.trim();
+          const issue = document.getElementById('launch-issue-number').value.trim();
+          const debug = document.getElementById('launch-issue-debug').checked;
+          if (!repo || !issue) {
+            submitBtn.disabled = false;
+            switchModalTab(currentModalTab);
+            return alert("Bitte Repository und Issue-Nummer angeben!");
+          }
+          payload = { repo, issue: parseInt(issue), debug, interactive: false };
+        }
+
         const res = await fetch('/api/launch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ repo, issue: parseInt(issue), debug })
+          body: JSON.stringify(payload)
         });
         const d = await res.json();
         if (d.status === 'ok') {
-          toggleLaunchModal();
+          closeLaunchModal();
           await fetchStatus();
+
+          // If starting in shell mode, wait for the worker to appear and auto-open terminal
+          if (currentModalTab === 'shell') {
+            let attempts = 0;
+            const checkAndOpen = setInterval(async () => {
+              attempts++;
+              const statusRes = await fetch('/api/status');
+              const statusData = await statusRes.json();
+              if (statusData.running && statusData.running.length > 0) {
+                const latest = statusData.running[0];
+                clearInterval(checkAndOpen);
+                openDrawer(latest.name, latest.repo, latest.issue, true, latest.log_url, 'term');
+              } else if (attempts >= 15) {
+                clearInterval(checkAndOpen);
+              }
+            }, 1200);
+          }
         } else {
           alert("Fehler: " + JSON.stringify(d));
         }
       } catch (err) {
         alert("Fehler beim Starten: " + err);
+      } finally {
+        submitBtn.disabled = false;
+        switchModalTab(currentModalTab);
       }
     }
 
