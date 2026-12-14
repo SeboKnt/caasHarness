@@ -31,7 +31,7 @@ stale_running_minutes = 90
 agent_timeout_seconds = 3300
 opencode_models       = "freellmapi/fusion,freellmapi/auto"
 
-# Keep secrets out of Terraform state. build.sh uploads the versions.
+# Keep secrets out of Terraform state; upload versions via gcloud / Secret Manager.
 create_secret_versions = false
 
 # GKE Always Free Configuration

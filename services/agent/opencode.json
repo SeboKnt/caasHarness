@@ -13,7 +13,8 @@
         "chunkTimeout": 300000
       },
       "headers": {
-        "X-Serverless-Authorization": "Bearer {env:GOOGLE_ID_TOKEN}"
+        "X-Serverless-Authorization": "Bearer {env:GOOGLE_ID_TOKEN}",
+        "Proxy-Authorization": "Bearer {env:GOOGLE_ID_TOKEN}"
       },
       "models": {
         "fusion": {

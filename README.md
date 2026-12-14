@@ -73,9 +73,5 @@ services/
     Dockerfile                 Python 3.12 slim container
     requirements.txt           FastAPI, uvicorn, Google Cloud SDKs
 
-scripts/
-  setup-repo.sh                CLI helper to onboard an existing repository in seconds
-  local-proxies.sh             Local proxy tunnel to private GCP services
-
 terraform/                     Infrastructure as Code (Cloud Run, IAM, Secrets, Storage)
 ```

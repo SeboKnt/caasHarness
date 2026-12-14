@@ -7,13 +7,27 @@ set -uo pipefail
 
 log() { printf '[agent %s] %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 
-: "${ISSUE_NUMBER:?ISSUE_NUMBER is required}"
-: "${GITHUB_REPO:?GITHUB_REPO is required (owner/name)}"
+# If invoked via symlink 'run-agent' or with CLI arguments:
+if [[ "$(basename "$0")" == "run-agent" || $# -gt 0 ]]; then
+  if [[ $# -eq 1 && "$1" =~ ^[0-9]+$ ]]; then
+    export ISSUE_NUMBER="$1"
+  elif [[ $# -ge 2 ]]; then
+    export GITHUB_REPO="$1"
+    export ISSUE_NUMBER="$2"
+  fi
+  export INTERACTIVE="false"
+  export RUN_AGENT_ACTIVE="true"
+fi
+
+INTERACTIVE="${INTERACTIVE:-false}"
+ISSUE_NUMBER="${ISSUE_NUMBER:-}"
+GITHUB_REPO="${GITHUB_REPO:-}"
+STANDBY_TIMEOUT="${STANDBY_TIMEOUT:-300}"
 
 # -----------------------------------------------------------------------------
 # GitHub App Authentication (if GITHUB_APP_ID & GITHUB_APP_PRIVATE_KEY present)
 # -----------------------------------------------------------------------------
-if [[ -n "${GITHUB_APP_ID:-}" && -n "${GITHUB_APP_PRIVATE_KEY:-}" ]]; then
+if [[ -n "${GITHUB_APP_ID:-}" && -n "${GITHUB_APP_PRIVATE_KEY:-}" && -n "${GITHUB_REPO:-}" ]]; then
   log "Generating GitHub App installation token for ${GITHUB_REPO}..."
   APP_TOKEN="$(python3 - <<'PY' || true
 import os, sys, time, json, urllib.request
@@ -71,13 +85,15 @@ PY
 fi
 
 export GITHUB_TOKEN="${DYNAMIC_GITHUB_TOKEN:-${GITHUB_TOKEN:-}}"
-: "${GITHUB_TOKEN:?GITHUB_TOKEN or GitHub App credentials are required}"
-export GH_TOKEN="$GITHUB_TOKEN"
+if [[ "$INTERACTIVE" != "true" && -n "$ISSUE_NUMBER" ]]; then
+  : "${GITHUB_TOKEN:?GITHUB_TOKEN or GitHub App credentials are required}"
+fi
+export GH_TOKEN="${GITHUB_TOKEN:-}"
 export PYTHONUNBUFFERED=1
 export GIT_TERMINAL_PROMPT=0
 
 REPO_DIR="${REPO_DIR:-$(pwd)}"
-BRANCH="ai/issue-${ISSUE_NUMBER}"
+BRANCH="ai/issue-${ISSUE_NUMBER:-standby}"
 MODELS="${OPENCODE_MODELS:-freellmapi/fusion}"
 TEST_COMMAND="${TEST_COMMAND:-}"
 RESULT_FILE="/tmp/opencode-result.jsonl"
@@ -97,11 +113,13 @@ comment() {
   printf '%s' "$body" | gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPO" --body-file - >/dev/null 2>&1 || true
 }
 cleanup() {
-  remove_label "ai:running"
+  if [[ -n "${ISSUE_NUMBER:-}" && -n "${GITHUB_REPO:-}" ]]; then
+    remove_label "ai:running"
+  fi
   if [[ -n "${BRIDGE_PID:-}" ]]; then
     kill "$BRIDGE_PID" >/dev/null 2>&1 || true
   fi
-  if [[ -S "/tmp/tmate/tmate.sock" ]]; then
+  if [[ "${RUN_AGENT_ACTIVE:-false}" != "true" && -S "/tmp/tmate/tmate.sock" ]]; then
     tmate -S /tmp/tmate/tmate.sock kill-session >/dev/null 2>&1 || true
   fi
 }
@@ -157,10 +175,10 @@ if [[ ! -f "$CONFIG_DIR/AGENTS.md" && -f "${SCRIPT_DIR}/AGENTS.md" ]]; then
 fi
 
 # -----------------------------------------------------------------------------
-# Cloud Run IAM Token for FreeLLMAPI if running inside GCP or with gcloud
+# Cloud Run IAM / IAP Token for FreeLLMAPI if running inside GCP or with gcloud
 # -----------------------------------------------------------------------------
 if [[ -z "${GOOGLE_ID_TOKEN:-}" && -n "${FREELMAPI_BASE_URL:-}" && "$FREELMAPI_BASE_URL" == https://* ]]; then
-  AUDIENCE="${FREELMAPI_BASE_URL%/v1}"
+  AUDIENCE="${IAP_CLIENT_ID:-${FREELMAPI_BASE_URL%/v1}}"
   TOKEN="$(curl -fsS -H 'Metadata-Flavor: Google' \
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${AUDIENCE}&format=full" \
     2>/tmp/token-err.log || true)"
@@ -169,7 +187,7 @@ if [[ -z "${GOOGLE_ID_TOKEN:-}" && -n "${FREELMAPI_BASE_URL:-}" && "$FREELMAPI_B
   fi
   if [[ -n "$TOKEN" ]]; then
     export GOOGLE_ID_TOKEN="$TOKEN"
-    log "Obtained Google ID token for FreeLLMAPI (${#TOKEN} chars)."
+    log "Obtained Google ID token for FreeLLMAPI (${#TOKEN} chars, audience: ${AUDIENCE})."
   else
     log "Warning: Could not obtain Google ID token for ${AUDIENCE}."
     if [[ -s /tmp/token-err.log ]]; then
@@ -181,9 +199,95 @@ fi
 # Sanity check FreeLLMAPI connectivity
 if [[ -n "${FREELMAPI_BASE_URL:-}" ]]; then
   HEALTH_URL="${FREELMAPI_BASE_URL%/v1}/health"
-  HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "X-Serverless-Authorization: Bearer ${GOOGLE_ID_TOKEN:-}" "$HEALTH_URL" 2>/dev/null || echo "000")
+  HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+    -H "Proxy-Authorization: Bearer ${GOOGLE_ID_TOKEN:-}" \
+    -H "X-Serverless-Authorization: Bearer ${GOOGLE_ID_TOKEN:-}" \
+    "$HEALTH_URL" 2>/dev/null || echo "000")
   log "FreeLLMAPI probe (${HEALTH_URL}): HTTP ${HTTP_CODE}"
 fi
+
+# -----------------------------------------------------------------------------
+# Ensure run-agent symlink is available
+# -----------------------------------------------------------------------------
+mkdir -p "$HOME/.local/bin"
+ln -sf /usr/local/bin/entrypoint.sh "$HOME/.local/bin/run-agent" 2>/dev/null || true
+export PATH="$HOME/.local/bin:$PATH"
+
+# -----------------------------------------------------------------------------
+# Interactive Standby Mode: Wait up to STANDBY_TIMEOUT for user connection
+# -----------------------------------------------------------------------------
+if [[ "${INTERACTIVE:-false}" == "true" || -z "${ISSUE_NUMBER:-}" ]]; then
+  log "================================================================================"
+  log "⚡ INTERACTIVE STANDBY MODE ACTIVATED ⚡"
+  log "No issue specified. Waiting up to ${STANDBY_TIMEOUT}s for interactive connection..."
+  log "================================================================================"
+
+  # Ensure tmate is ready and display connection details
+  if command -v tmate >/dev/null 2>&1; then
+    mkdir -p "$HOME/.ssh" /tmp/tmate
+    chmod 700 "$HOME/.ssh"
+    if [[ ! -f "$HOME/.ssh/id_ed25519" ]]; then
+      ssh-keygen -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519" >/dev/null 2>&1 || true
+    fi
+    if ! tmate -S /tmp/tmate/tmate.sock has-session 2>/dev/null; then
+      tmate -S /tmp/tmate/tmate.sock new-session -d >/tmp/tmate/tmate.log 2>&1 || true
+    fi
+    if timeout 15s tmate -S /tmp/tmate/tmate.sock wait tmate-ready >/dev/null 2>&1; then
+      TMATE_WEB="$(tmate -S /tmp/tmate/tmate.sock display -p '#{tmate_web}' 2>/dev/null || true)"
+      TMATE_SSH="$(tmate -S /tmp/tmate/tmate.sock display -p '#{tmate_ssh}' 2>/dev/null || true)"
+      if [[ -n "$TMATE_WEB" ]]; then
+        printf '[agent %s] [TERMINAL_WEB] %s\n' "$(date -u +%H:%M:%S)" "$TMATE_WEB" >&2
+        printf '[agent %s] [TERMINAL_SSH] %s\n' "$(date -u +%H:%M:%S)" "$TMATE_SSH" >&2
+      fi
+    fi
+
+    cat <<WELCOME > /tmp/welcome.txt
+
+================================================================================
+  ⚡ AI Lab Agent — Interactive Standby Terminal ⚡
+================================================================================
+  To start the AI agent on a GitHub issue:
+      run-agent <owner/repo> <issue_number>
+      (e.g.: run-agent ${GITHUB_REPO:-SeboKnt/monkeyEvolution} 6)
+
+  Or if GITHUB_REPO is already set (${GITHUB_REPO:-not set}):
+      run-agent <issue_number>
+
+  Container stays alive while you are connected.
+  If inactive and no client connected for ${STANDBY_TIMEOUT}s, it will auto-terminate.
+================================================================================
+WELCOME
+    tmate -S /tmp/tmate/tmate.sock send-keys "clear; cat /tmp/welcome.txt" C-m 2>/dev/null || true
+  fi
+
+  ELAPSED=0
+  CLIENT_CONNECTED=0
+  while true; do
+    CLIENTS="$(tmate -S /tmp/tmate/tmate.sock list-clients 2>/dev/null | wc -l | xargs || echo 0)"
+    if [[ "$CLIENTS" -gt 0 ]]; then
+      if [[ "$CLIENT_CONNECTED" -eq 0 ]]; then
+        log "Client connected to web terminal! Pausing standby countdown."
+        CLIENT_CONNECTED=1
+      fi
+      ELAPSED=0
+    else
+      if [[ "$CLIENT_CONNECTED" -eq 1 ]]; then
+        log "Client disconnected. Resuming standby countdown (${STANDBY_TIMEOUT}s)."
+        CLIENT_CONNECTED=0
+      fi
+      ELAPSED=$((ELAPSED + 5))
+      if [[ "$ELAPSED" -ge "$STANDBY_TIMEOUT" ]]; then
+        log "Standby timeout (${STANDBY_TIMEOUT}s) reached with no active connection. Exiting."
+        exit 0
+      fi
+    fi
+    sleep 5
+  done
+fi
+
+: "${ISSUE_NUMBER:?ISSUE_NUMBER is required}"
+: "${GITHUB_REPO:?GITHUB_REPO is required (owner/name)}"
+: "${GITHUB_TOKEN:?GITHUB_TOKEN or GitHub App credentials are required}"
 
 # -----------------------------------------------------------------------------
 # 1. Read Issue and Comments

@@ -68,7 +68,6 @@ freellm_iap_client_secret = "GOCSPX-..."
 cd terraform
 terraform apply
 ```
-*(Oder `./build.sh` aus dem Projekt-Root).*
 
 ---
 

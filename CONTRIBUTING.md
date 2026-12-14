@@ -14,10 +14,8 @@ Thank you for your interest in contributing to `caasHarness`! This project is an
     The project uses Terraform and Google Cloud Platform. Ensure you have the necessary CLI tools installed (`gcloud`, `terraform`, `gh`).
 
 3.  **Deployment**:
-    The project uses an idempotent `build.sh` script to handle infrastructure and deployment:
-    ```bash
-    ./build.sh
-    ```
+    - Container images are built and pushed to GHCR automatically via GitHub Actions (`.github/workflows/build-image.yml`).
+    - Infrastructure is deployed via Terraform in `terraform/` (`terraform init && terraform apply`).
 
 ## Development Workflow
 

@@ -40,8 +40,7 @@ variable "artifact_repo_location" {
 }
 
 # ---------------------------------------------------------------------------
-# Application images. `build.sh` writes these into images.auto.tfvars after it
-# pushes the images, pinned by digest.
+# Application images. Pinned in images.auto.tfvars.
 # ---------------------------------------------------------------------------
 variable "agent_image" {
   description = "Full image reference for the OpenCode agent Cloud Run Job."

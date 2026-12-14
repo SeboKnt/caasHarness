@@ -63,6 +63,7 @@ COPY AGENTS.md /home/agent/.config/opencode/AGENTS.md
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY terminal_bridge.py /usr/local/bin/terminal_bridge.py
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/terminal_bridge.py \
+    && ln -sf /usr/local/bin/entrypoint.sh /usr/local/bin/run-agent \
     && chown -R agent:agent /home/agent/.config/opencode
 
 USER agent

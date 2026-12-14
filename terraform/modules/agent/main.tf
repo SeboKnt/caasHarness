@@ -133,6 +133,10 @@ resource "google_cloud_run_v2_job" "agent" {
           value = var.freellmapi_base_url
         }
         env {
+          name  = "IAP_CLIENT_ID"
+          value = var.iap_client_id
+        }
+        env {
           name  = "OPENCODE_MODELS"
           value = var.opencode_models
         }

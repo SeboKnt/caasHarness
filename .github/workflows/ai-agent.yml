@@ -11,105 +11,23 @@ on:
         type: string
 
 permissions:
-  contents: write
-  pull-requests: write
-  issues: write
+  contents: read
+  issues: read
 
 concurrency:
   group: ai-agent-${{ github.event.issue.number || inputs.issue_number }}
   cancel-in-progress: true
 
 jobs:
-  # ---------------------------------------------------------------------------
-  # Variant 1: Run directly on GitHub Actions (Default / ai-github-runner)
-  # 100% Free Tier (0 €), kein Cloud-Overhead, kein Docker-Pull
-  # ---------------------------------------------------------------------------
-  github-runner:
-    name: "AI Agent (GitHub Runner)"
-    # Führt auf GitHub Runner aus bei workflow_dispatch oder wenn 'ai-github-runner'/'ai:task' gesetzt ist
+  run-agent:
+    name: "AI Agent"
     if: >-
       github.event_name == 'workflow_dispatch' ||
+      contains(github.event.issue.labels.*.name, 'ai:task') ||
       contains(github.event.issue.labels.*.name, 'ai-github-runner') ||
-      (contains(github.event.issue.labels.*.name, 'ai:task') &&
-       !contains(github.event.issue.labels.*.name, 'ai-cloud-run') &&
-       !contains(github.event.issue.labels.*.name, 'ai:cloud-run'))
-    runs-on: ubuntu-latest
-    env:
-      HAS_GCP_KEY: ${{ secrets.GCP_SA_KEY != '' }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+      contains(github.event.issue.labels.*.name, 'ai-cloud-run') ||
+      contains(github.event.issue.labels.*.name, 'ai:cloud-run')
+    uses: ./.github/workflows/reusable-agent.yml
+    with:
+      issue_number: ${{ inputs.issue_number || '' }}
 
-      - name: Setup OpenCode & Tools
-        run: |
-          set -eux
-          OPENCODE_VERSION="v2.5.1"
-          curl -fsSL "https://github.com/anomalyco/opencode/releases/download/${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" \
-            | sudo tar -xz -C /usr/local/bin
-          sudo chmod +x /usr/local/bin/opencode
-          opencode --version
-
-      - name: Authenticate to Google Cloud (Optional for FreeLLMAPI)
-        if: env.HAS_GCP_KEY == 'true'
-        uses: google-github-actions/auth@v2
-        with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
-
-      - name: Set up Cloud SDK (Optional for FreeLLMAPI)
-        if: env.HAS_GCP_KEY == 'true'
-        uses: google-github-actions/setup-gcloud@v2
-
-      - name: Run Agent
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPO: ${{ github.repository }}
-          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
-          FREELMAPI_BASE_URL: ${{ secrets.FREELMAPI_BASE_URL }}
-          FREELLMAPI_API_KEY: ${{ secrets.FREELLMAPI_API_KEY }}
-          OPENCODE_MODELS: ${{ vars.OPENCODE_MODELS || 'freellmapi/fusion,freellmapi/auto' }}
-          TEST_COMMAND: ${{ vars.TEST_COMMAND || '' }}
-        run: |
-          chmod +x ./services/agent/entrypoint.sh
-          ./services/agent/entrypoint.sh
-
-  # ---------------------------------------------------------------------------
-  # Variant 2: Dispatch to Google Cloud Run Job (ai-cloud-run / ai:cloud-run)
-  # Führt den Job auf Cloud Run aus und übergibt REPO & ISSUE dynamisch
-  # ---------------------------------------------------------------------------
-  cloud-run:
-    name: "AI Agent (Google Cloud Run)"
-    # Führt auf Cloud Run aus, wenn 'ai-cloud-run' oder 'ai:cloud-run' gesetzt ist
-    if: >-
-      (github.event_name == 'issues' &&
-       (contains(github.event.issue.labels.*.name, 'ai-cloud-run') ||
-        contains(github.event.issue.labels.*.name, 'ai:cloud-run')))
-    runs-on: ubuntu-latest
-    steps:
-      - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@v2
-        with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
-
-      - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
-
-      - name: Trigger Cloud Run Job
-        env:
-          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
-          GCP_REGION: ${{ vars.GCP_REGION || 'us-central1' }}
-          JOB_NAME: ${{ vars.GCP_AGENT_JOB_NAME || 'ai-lab-dev-agent' }}
-          GITHUB_REPO: ${{ github.repository }}
-          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
-        run: |
-          set -euo pipefail
-          echo "Starting Cloud Run Job ${JOB_NAME} for ${GITHUB_REPO} #${ISSUE_NUMBER}..."
-          
-          # Weg 1: GITHUB_TOKEN des aktuellen Repos dynamisch an Cloud Run übergeben
-          gcloud run jobs execute "${JOB_NAME}" \
-            --project="${GCP_PROJECT_ID}" \
-            --region="${GCP_REGION}" \
-            --update-env-vars="GITHUB_REPO=${GITHUB_REPO},ISSUE_NUMBER=${ISSUE_NUMBER},DYNAMIC_GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}" \
-            --wait
