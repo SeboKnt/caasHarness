@@ -107,8 +107,9 @@ jobs:
           set -euo pipefail
           echo "Starting Cloud Run Job ${JOB_NAME} for ${GITHUB_REPO} #${ISSUE_NUMBER}..."
           
+          # Weg 1: GITHUB_TOKEN des aktuellen Repos dynamisch an Cloud Run übergeben
           gcloud run jobs execute "${JOB_NAME}" \
             --project="${GCP_PROJECT_ID}" \
             --region="${GCP_REGION}" \
-            --update-env-vars="GITHUB_REPO=${GITHUB_REPO},ISSUE_NUMBER=${ISSUE_NUMBER},GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}" \
+            --update-env-vars="GITHUB_REPO=${GITHUB_REPO},ISSUE_NUMBER=${ISSUE_NUMBER},DYNAMIC_GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}" \
             --wait

@@ -11,8 +11,8 @@ log() { printf '[agent %s] %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 : "${GITHUB_REPO:?GITHUB_REPO is required (owner/name)}"
 : "${GITHUB_TOKEN:?GITHUB_TOKEN is required}"
 
+export GITHUB_TOKEN="${DYNAMIC_GITHUB_TOKEN:-$GITHUB_TOKEN}"
 export GH_TOKEN="$GITHUB_TOKEN"
-export GITHUB_TOKEN
 export PYTHONUNBUFFERED=1
 export GIT_TERMINAL_PROMPT=0
 
