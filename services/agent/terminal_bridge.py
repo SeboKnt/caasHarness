@@ -84,9 +84,14 @@ async def run_terminal() -> None:
 
     os.close(slave_fd)
     loop = asyncio.get_running_loop()
-    os.set_blocking(master_fd, False)
 
-    retry_delay = 2
+    def read_pty_chunk() -> bytes:
+        try:
+            return os.read(master_fd, 4096)
+        except OSError:
+            return b""
+
+    retry_delay = 3
     while True:
         try:
             print(f"[bridge] Connecting to {DISPATCHER_URL}...", file=sys.stderr)
@@ -98,12 +103,12 @@ async def run_terminal() -> None:
                 async def pty_to_ws() -> None:
                     while True:
                         try:
-                            await loop.run_in_executor(None, select_read, master_fd)
-                            data = os.read(master_fd, 4096)
+                            data = await loop.run_in_executor(None, read_pty_chunk)
                             if not data:
-                                break
+                                await asyncio.sleep(0.1)
+                                continue
                             await ws.send(data.decode("utf-8", errors="replace"))
-                        except (OSError, asyncio.CancelledError):
+                        except (asyncio.CancelledError, websockets.ConnectionClosed):
                             break
                         except Exception as e:
                             print(f"[bridge] pty_to_ws error: {e}", file=sys.stderr)
@@ -125,7 +130,7 @@ async def run_terminal() -> None:
                                 os.write(master_fd, msg.encode("utf-8"))
                             elif isinstance(msg, bytes):
                                 os.write(master_fd, msg)
-                        except (websockets.ConnectionClosed, asyncio.CancelledError):
+                        except (asyncio.CancelledError, websockets.ConnectionClosed):
                             break
                         except Exception as e:
                             print(f"[bridge] ws_to_pty error: {e}", file=sys.stderr)
