@@ -12,13 +12,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from google.auth import exceptions as google_auth_exceptions
 from google.cloud import logging_v2
 from google.cloud import run_v2
 from google.oauth2 import id_token as google_id_token
 
 app = FastAPI(title="AI Lab Mission Control", version="2.0.0")
+
+DASHBOARD_PIN = os.getenv("DASHBOARD_PIN", "monkey2026")
 
 GITHUB_REPO = os.getenv("GITHUB_REPO", "")
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
@@ -194,6 +196,16 @@ def get_recent_executions(limit: int = 25) -> list[dict]:
     return executions
 
 
+def check_dashboard_auth(request: Request) -> bool:
+    if request.query_params.get("key") == DASHBOARD_PIN:
+        return True
+    if request.headers.get("X-Dashboard-Key") == DASHBOARD_PIN:
+        return True
+    if request.cookies.get("swarm_session") == DASHBOARD_PIN:
+        return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # API Endpoints
 # ---------------------------------------------------------------------------
@@ -202,8 +214,31 @@ def health() -> dict:
     return {"status": "ok", "repo": GITHUB_REPO, "job": AGENT_JOB_NAME}
 
 
+@app.post("/api/login")
+async def api_login(request: Request) -> JSONResponse:
+    try:
+        data = await request.json()
+        pin = str(data.get("pin", "")).strip()
+    except Exception:
+        pin = ""
+
+    if pin == DASHBOARD_PIN:
+        resp = JSONResponse({"status": "ok"})
+        resp.set_cookie(
+            "swarm_session",
+            DASHBOARD_PIN,
+            max_age=86400 * 30,
+            httponly=True,
+            samesite="lax",
+        )
+        return resp
+    raise HTTPException(status_code=401, detail="Falscher PIN")
+
+
 @app.get("/api/status")
-def api_status() -> dict:
+def api_status(request: Request) -> dict:
+    if not check_dashboard_auth(request):
+        raise HTTPException(status_code=401, detail="Authentication required")
     executions = get_recent_executions(limit=25)
     running = [e for e in executions if e["status"] == "RUNNING"]
     succeeded = [e for e in executions if e["status"] == "SUCCESS"]
@@ -227,12 +262,16 @@ def api_status() -> dict:
 
 
 @app.get("/api/logs/{execution_name}")
-def api_logs(execution_name: str) -> dict:
+def api_logs(execution_name: str, request: Request) -> dict:
+    if not check_dashboard_auth(request):
+        raise HTTPException(status_code=401, detail="Authentication required")
     return get_execution_logs(execution_name)
 
 
 @app.post("/api/cancel/{execution_name}")
-def api_cancel(execution_name: str) -> dict:
+def api_cancel(execution_name: str, request: Request) -> dict:
+    if not check_dashboard_auth(request):
+        raise HTTPException(status_code=401, detail="Authentication required")
     try:
         cancel_execution_job(execution_name)
         return {"status": "ok", "cancelled": execution_name}
@@ -242,6 +281,8 @@ def api_cancel(execution_name: str) -> dict:
 
 @app.post("/api/launch")
 async def api_launch(request: Request) -> dict:
+    if not check_dashboard_auth(request):
+        raise HTTPException(status_code=401, detail="Authentication required")
     data = await request.json()
     repo = data.get("repo", "").strip()
     issue_str = str(data.get("issue", "")).strip()
@@ -717,6 +758,79 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 """
 
 
+LOGIN_HTML = """<!DOCTYPE html>
+<html lang="de" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>🔒 AI Swarm Mission Control - Login</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex items-center justify-center p-4">
+  <div class="max-w-sm w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl space-y-6 text-center">
+    <div class="text-4xl animate-bounce">🐝</div>
+    <div>
+      <h1 class="text-xl font-bold text-white tracking-tight">AI Swarm Mission Control</h1>
+      <p class="text-xs text-slate-400 mt-1">Geschützter Zugriff auf Cloud Run Cluster</p>
+    </div>
+    <form onsubmit="handleLogin(event)" class="space-y-4">
+      <div>
+        <input type="password" id="pin-input" placeholder="PIN eingeben..." required autofocus
+          class="w-full text-center bg-slate-950 border border-slate-700 focus:border-blue-500 rounded-xl px-4 py-3 text-lg font-mono text-white tracking-widest focus:outline-none transition">
+      </div>
+      <div id="error-msg" class="text-xs text-rose-400 hidden">Falscher PIN. Bitte erneut versuchen.</div>
+      <button type="submit" id="login-btn"
+        class="w-full bg-blue-600 hover:bg-blue-500 text-white font-semibold py-3 rounded-xl transition shadow-lg shadow-blue-500/20 text-sm">
+        Dashboard Entsperren
+      </button>
+    </form>
+    <p class="text-xs text-slate-500 font-mono">Tipp: Bookmarke mit ?key=&lt;PIN&gt;</p>
+  </div>
+  <script>
+    async function handleLogin(e) {
+      e.preventDefault();
+      const pin = document.getElementById('pin-input').value.trim();
+      const btn = document.getElementById('login-btn');
+      const err = document.getElementById('error-msg');
+      err.classList.add('hidden');
+      btn.disabled = true;
+      btn.textContent = 'Prüfe...';
+      try {
+        const res = await fetch('/api/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin })
+        });
+        if (res.ok) {
+          window.location.reload();
+        } else {
+          err.classList.remove('hidden');
+          btn.disabled = false;
+          btn.textContent = 'Dashboard Entsperren';
+        }
+      } catch (e) {
+        err.classList.remove('hidden');
+        btn.disabled = false;
+        btn.textContent = 'Dashboard Entsperren';
+      }
+    }
+  </script>
+</body>
+</html>
+"""
+
+
 @app.get("/", response_class=HTMLResponse)
-def dashboard() -> HTMLResponse:
-    return HTMLResponse(content=DASHBOARD_HTML)
+def dashboard(request: Request) -> HTMLResponse:
+    if check_dashboard_auth(request):
+        resp = HTMLResponse(content=DASHBOARD_HTML)
+        if request.query_params.get("key") == DASHBOARD_PIN:
+            resp.set_cookie(
+                "swarm_session",
+                DASHBOARD_PIN,
+                max_age=86400 * 30,
+                httponly=True,
+                samesite="lax",
+            )
+        return resp
+    return HTMLResponse(content=LOGIN_HTML)
