@@ -109,7 +109,13 @@ if comments:
 PY
 
 TITLE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["title"])' "$ISSUE_JSON")"
-log "Issue Title: ${TITLE}"
+STATE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$ISSUE_JSON")"
+log "Issue Title: ${TITLE} (State: ${STATE})"
+
+if [[ "$STATE" == "CLOSED" ]]; then
+  log "Issue #${ISSUE_NUMBER} is already closed. Skipping."
+  exit 0
+fi
 
 add_label "ai:running"
 remove_label "ai:failed"
