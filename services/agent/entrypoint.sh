@@ -250,36 +250,57 @@ EOF
 } > "$PROMPT_FILE"
 
 # -----------------------------------------------------------------------------
-# 4. Run OpenCode with fallback
+# 4. Run OpenCode with fallback & strict timeout
 # -----------------------------------------------------------------------------
+OPENCODE_TIMEOUT="${OPENCODE_TIMEOUT:-600s}"
 MODEL_OK=0
 IFS=',' read -r -a MODEL_LIST <<< "$MODELS"
 for RAW_MODEL in "${MODEL_LIST[@]}"; do
   MODEL="$(printf '%s' "$RAW_MODEL" | xargs)"
   [[ -z "$MODEL" ]] && continue
-  log "Running OpenCode with model: ${MODEL}"
-  if opencode run --standalone --auto --format json \
+  log "Running OpenCode with model: ${MODEL} (timeout: ${OPENCODE_TIMEOUT})"
+  if timeout "${OPENCODE_TIMEOUT}" opencode run --standalone --auto --format json \
       --model "$MODEL" \
       --title "Issue #${ISSUE_NUMBER}: ${TITLE}" \
       "$(cat "$PROMPT_FILE")" > "$RESULT_FILE" 2> "$LOG_FILE"; then
     MODEL_OK=1
     break
   fi
-  log "Model ${MODEL} failed or returned error."
+  EXIT_CODE=$?
+  if [[ "$EXIT_CODE" -eq 124 ]]; then
+    log "Model ${MODEL} timed out after ${OPENCODE_TIMEOUT}."
+  else
+    log "Model ${MODEL} failed with exit code ${EXIT_CODE}."
+  fi
+  if [[ -s "$LOG_FILE" ]]; then
+    log "OpenCode error log output:"
+    tail -n 30 "$LOG_FILE" >&2
+  fi
 done
 
 if [[ "$MODEL_OK" -ne 1 ]]; then
-  log "Notice: OpenCode completed with non-zero exit code or all models were attempted."
+  log "Notice: All models were attempted or OpenCode failed."
 fi
 
 # -----------------------------------------------------------------------------
 # 5. Verify & Finalize (Safety Net)
 # -----------------------------------------------------------------------------
-# Check if issue is already closed (e.g. by architect/subtask decomposition)
-CURRENT_STATE="$(gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPO" --json state --jq '.state' 2>/dev/null || echo OPEN)"
-if [[ "$CURRENT_STATE" == "CLOSED" ]]; then
-  log "Issue #${ISSUE_NUMBER} was closed by the agent."
+# Check if issue was closed or planning completed
+ISSUE_DATA="$(gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPO" --json state,labels,comments 2>/dev/null || echo '{}')"
+CURRENT_STATE="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("state", "OPEN"))' "$ISSUE_DATA" 2>/dev/null || echo OPEN)"
+HAS_DECOMPOSITION="$(python3 -c '
+import json,sys
+data = json.loads(sys.argv[1])
+comments = [c.get("body", "") for c in data.get("comments", [])]
+text = " ".join(comments).lower()
+print("true" if ("subtask" in text or "task decomposition" in text or "broken down" in text) else "false")
+' "$ISSUE_DATA" 2>/dev/null || echo false)"
+
+if [[ "$CURRENT_STATE" == "CLOSED" || "$HAS_DECOMPOSITION" == "true" ]]; then
+  log "Issue #${ISSUE_NUMBER} planning/subtasks completed."
+  gh issue close "$ISSUE_NUMBER" --repo "$GITHUB_REPO" >/dev/null 2>&1 || true
   add_label "ai:done"
+  remove_label "ai:running"
   remove_label "ai:blocked"
   remove_label "ai:needs-human"
   remove_label "ai:failed"
