@@ -23,6 +23,7 @@ from typing import Any
 
 import google.auth.transport.requests
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse
 from google.auth import exceptions as google_auth_exceptions
 from google.cloud import run_v2
 from google.oauth2 import id_token as google_id_token
@@ -192,16 +193,20 @@ def job_resource_name() -> str:
     return f"projects/{GCP_PROJECT_ID}/locations/{GCP_REGION}/jobs/{AGENT_JOB_NAME}"
 
 
-def active_executions(client: run_v2.JobsClient) -> int:
+def executions_client() -> run_v2.ExecutionsClient:
+    return run_v2.ExecutionsClient()
+
+
+def active_executions(client: Any = None) -> int:
     active = 0
     try:
-        for execution in client.list_executions(parent=job_resource_name()):
+        ex_client = executions_client()
+        for execution in ex_client.list_executions(parent=job_resource_name()):
             if execution.completion_time is None and not getattr(
                 execution, "cancelled", False
             ):
                 active += 1
     except Exception:
-        # If listing fails, fall back to the per-tick cap instead of blocking.
         return 0
     return active
 
@@ -266,13 +271,331 @@ def verify_caller(request: Request) -> str:
     return email
 
 
+def get_recent_executions(limit: int = 30) -> list[dict]:
+    client = executions_client()
+    executions = []
+    try:
+        count = 0
+        now = datetime.now(timezone.utc)
+        for ex in client.list_executions(parent=job_resource_name()):
+            name = ex.name.split("/")[-1]
+            create_time = ex.create_time
+            completion_time = ex.completion_time
+
+            created_iso = create_time.isoformat() if create_time else None
+            completed_iso = completion_time.isoformat() if completion_time else None
+
+            status = "RUNNING"
+            if completion_time:
+                if getattr(ex, "failed_count", 0) > 0:
+                    status = "FAILED"
+                elif getattr(ex, "cancelled", False):
+                    status = "CANCELLED"
+                else:
+                    status = "SUCCESS"
+
+            repo = None
+            issue = None
+            try:
+                containers = getattr(ex.template, "containers", None)
+                if not containers and hasattr(ex.template, "template"):
+                    containers = getattr(ex.template.template, "containers", None)
+                if containers:
+                    for env_var in getattr(containers[0], "env", []):
+                        if env_var.name == "GITHUB_REPO":
+                            repo = env_var.value
+                        elif env_var.name == "ISSUE_NUMBER":
+                            issue = env_var.value
+            except Exception:
+                pass
+
+            duration_sec = None
+            if create_time and completion_time:
+                duration_sec = max(0, int((completion_time - create_time).total_seconds()))
+            elif create_time:
+                duration_sec = max(0, int((now - create_time).total_seconds()))
+
+            executions.append({
+                "name": name,
+                "status": status,
+                "repo": repo or "Unknown",
+                "issue": issue or "N/A",
+                "created_at": created_iso,
+                "completed_at": completed_iso,
+                "duration_seconds": duration_sec,
+                "log_url": f"https://console.cloud.google.com/logs/viewer?project={GCP_PROJECT_ID}&resource=cloud_run_job/job_name/{AGENT_JOB_NAME}/location/{GCP_REGION}"
+            })
+            count += 1
+            if count >= limit:
+                break
+    except Exception as exc:
+        print(f"Error listing executions: {exc}")
+    return executions
+
+
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
-@app.get("/")
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok", "repo": GITHUB_REPO, "job": AGENT_JOB_NAME}
+
+
+@app.get("/api/status")
+def api_status() -> dict:
+    executions = get_recent_executions(limit=30)
+    running = [e for e in executions if e["status"] == "RUNNING"]
+    succeeded = [e for e in executions if e["status"] == "SUCCESS"]
+    failed = [e for e in executions if e["status"] in {"FAILED", "CANCELLED"}]
+
+    return {
+        "status": "ok",
+        "job_name": AGENT_JOB_NAME,
+        "region": GCP_REGION,
+        "project_id": GCP_PROJECT_ID,
+        "counts": {
+            "running": len(running),
+            "succeeded": len(succeeded),
+            "failed": len(failed),
+            "total": len(executions),
+        },
+        "running": running,
+        "recent": executions,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+DASHBOARD_HTML = """<!DOCTYPE html>
+<html lang="de" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>⚡ AI Swarm Mission Control</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐝</text></svg>">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: { 500: '#3b82f6', 600: '#2563eb' }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    @keyframes pulse-subtle {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.6; transform: scale(1.05); }
+    }
+    .live-pulse { animation: pulse-subtle 2s infinite ease-in-out; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans antialiased p-4 sm:p-8">
+
+  <div class="max-w-6xl mx-auto space-y-6">
+    <!-- Top Bar -->
+    <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center pb-6 border-b border-slate-800 gap-4">
+      <div>
+        <div class="flex items-center gap-3">
+          <span class="text-3xl">🐝</span>
+          <h1 class="text-2xl font-bold tracking-tight text-white">AI Swarm Mission Control</h1>
+          <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 live-pulse"></span>
+            Live
+          </span>
+        </div>
+        <p class="text-sm text-slate-400 mt-1">
+          Google Cloud Run Swarm &bull; <span id="meta-project">...</span> &bull; <span id="meta-region">...</span>
+        </p>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <button id="refresh-btn" onclick="fetchStatus()" class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-lg border border-slate-700 transition flex items-center gap-1.5">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          Aktualisieren
+        </button>
+        <span class="text-xs text-slate-500 font-mono" id="last-updated">--:--:--</span>
+      </div>
+    </div>
+
+    <!-- Stats Cards -->
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-5 backdrop-blur-sm">
+        <div class="flex items-center justify-between text-slate-400 text-xs font-semibold uppercase tracking-wider">
+          <span>Laufende Worker</span>
+          <span class="w-2 h-2 rounded-full bg-blue-500 live-pulse"></span>
+        </div>
+        <div class="text-3xl font-extrabold text-white mt-2" id="count-running">0</div>
+        <div class="text-xs text-slate-500 mt-1">Aktuell auf Cloud Run aktiv</div>
+      </div>
+
+      <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-5 backdrop-blur-sm">
+        <div class="flex items-center justify-between text-slate-400 text-xs font-semibold uppercase tracking-wider">
+          <span>Erfolgreich abgeschlossen</span>
+          <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+        </div>
+        <div class="text-3xl font-extrabold text-emerald-400 mt-2" id="count-success">0</div>
+        <div class="text-xs text-slate-500 mt-1">PRs gemergt & Issues geschlossen</div>
+      </div>
+
+      <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-5 backdrop-blur-sm">
+        <div class="flex items-center justify-between text-slate-400 text-xs font-semibold uppercase tracking-wider">
+          <span>Fehlgeschlagen / Gestoppt</span>
+          <span class="w-2 h-2 rounded-full bg-rose-500"></span>
+        </div>
+        <div class="text-3xl font-extrabold text-rose-400 mt-2" id="count-failed">0</div>
+        <div class="text-xs text-slate-500 mt-1">Benötigt manuelle Prüfung</div>
+      </div>
+    </div>
+
+    <!-- Active Workers Section -->
+    <div class="space-y-3">
+      <h2 class="text-lg font-semibold text-white flex items-center gap-2">
+        <span>⚙️ Aktive Worker (Jetzt laufend)</span>
+      </h2>
+      <div id="active-workers-container" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <!-- Injected via JS -->
+      </div>
+    </div>
+
+    <!-- Recent History Section -->
+    <div class="space-y-3 pt-4">
+      <h2 class="text-lg font-semibold text-white">📋 Verlauf (Letzte Ausführungen)</h2>
+      <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm">
+            <thead class="bg-slate-900 text-slate-400 text-xs uppercase font-semibold border-b border-slate-800">
+              <tr>
+                <th class="py-3 px-4">Status</th>
+                <th class="py-3 px-4">Repository</th>
+                <th class="py-3 px-4">Issue</th>
+                <th class="py-3 px-4">Dauer</th>
+                <th class="py-3 px-4">Startzeit</th>
+                <th class="py-3 px-4 text-right">Logs</th>
+              </tr>
+            </thead>
+            <tbody id="history-table-body" class="divide-y divide-slate-800/60 text-slate-300">
+              <!-- Injected via JS -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    function formatDuration(sec) {
+      if (sec === null || sec === undefined) return "--";
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      if (m === 0) return `${s}s`;
+      return `${m}m ${s.toString().padStart(2, '0')}s`;
+    }
+
+    function formatTime(isoStr) {
+      if (!isoStr) return "--";
+      const d = new Date(isoStr);
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    }
+
+    async function fetchStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+
+        document.getElementById('meta-project').textContent = data.project_id || 'GCP';
+        document.getElementById('meta-region').textContent = data.region || 'europe-west3';
+        document.getElementById('last-updated').textContent = new Date().toLocaleTimeString();
+
+        document.getElementById('count-running').textContent = data.counts.running;
+        document.getElementById('count-success').textContent = data.counts.succeeded;
+        document.getElementById('count-failed').textContent = data.counts.failed;
+
+        // Render Active Workers
+        const activeContainer = document.getElementById('active-workers-container');
+        if (data.running.length === 0) {
+          activeContainer.innerHTML = `
+            <div class="col-span-full py-8 text-center text-slate-500 bg-slate-900/30 border border-slate-800/50 rounded-xl">
+              <span class="text-2xl block mb-2">😴</span>
+              Aktuell laufen keine Worker. Alles ruhig im Swarm.
+            </div>`;
+        } else {
+          activeContainer.innerHTML = data.running.map(w => `
+            <div class="bg-slate-900 border border-blue-500/30 rounded-xl p-5 shadow-lg shadow-blue-500/5 relative overflow-hidden">
+              <div class="absolute top-0 right-0 w-24 h-24 bg-blue-500/5 rounded-full blur-2xl"></div>
+              <div class="flex justify-between items-start">
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20">
+                  <span class="w-2 h-2 rounded-full bg-blue-400 live-pulse"></span>
+                  LÄUFT GERADE
+                </span>
+                <span class="text-xs font-mono text-blue-300 font-semibold bg-blue-950/60 px-2 py-0.5 rounded border border-blue-800/40">
+                  ⏱️ ${formatDuration(w.duration_seconds)}
+                </span>
+              </div>
+              <div class="mt-3">
+                <a href="https://github.com/${w.repo}" target="_blank" class="text-sm font-semibold text-white hover:text-blue-400 transition flex items-center gap-1.5">
+                  <svg class="w-4 h-4 text-slate-400" fill="currentColor" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/></svg>
+                  ${w.repo}
+                </a>
+                <div class="mt-1">
+                  <a href="https://github.com/${w.repo}/issues/${w.issue}" target="_blank" class="text-xs text-slate-300 hover:text-white transition">
+                    Issue <span class="font-bold text-white">#${w.issue}</span>
+                  </a>
+                </div>
+              </div>
+              <div class="mt-3 pt-3 border-t border-slate-800 flex justify-between items-center text-xs text-slate-500 font-mono">
+                <span>${w.name}</span>
+                <a href="${w.log_url}" target="_blank" class="text-blue-400 hover:underline">Logs ↗</a>
+              </div>
+            </div>`).join('');
+        }
+
+        // Render History Table
+        const historyBody = document.getElementById('history-table-body');
+        historyBody.innerHTML = data.recent.slice(0, 15).map(w => {
+          let badge = '';
+          if (w.status === 'SUCCESS') badge = '<span class="px-2 py-0.5 rounded text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">SUCCESS</span>';
+          else if (w.status === 'FAILED') badge = '<span class="px-2 py-0.5 rounded text-xs font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/20">FAILED</span>';
+          else if (w.status === 'RUNNING') badge = '<span class="px-2 py-0.5 rounded text-xs font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20">RUNNING</span>';
+          else badge = `<span class="px-2 py-0.5 rounded text-xs font-semibold bg-slate-700 text-slate-300">${w.status}</span>`;
+
+          const repoLink = w.repo !== 'Unknown' ? `<a href="https://github.com/${w.repo}" target="_blank" class="hover:text-blue-400 font-medium">${w.repo}</a>` : '<span class="text-slate-500">Unknown</span>';
+          const issueLink = w.issue !== 'N/A' && w.repo !== 'Unknown' ? `<a href="https://github.com/${w.repo}/issues/${w.issue}" target="_blank" class="hover:text-blue-400 font-mono font-semibold">#${w.issue}</a>` : '<span class="text-slate-500">-</span>';
+
+          return `
+            <tr class="hover:bg-slate-800/30 transition">
+              <td class="py-3 px-4">${badge}</td>
+              <td class="py-3 px-4">${repoLink}</td>
+              <td class="py-3 px-4">${issueLink}</td>
+              <td class="py-3 px-4 font-mono text-xs text-slate-400">${formatDuration(w.duration_seconds)}</td>
+              <td class="py-3 px-4 text-xs text-slate-400">${formatTime(w.created_at)}</td>
+              <td class="py-3 px-4 text-right">
+                <a href="${w.log_url}" target="_blank" class="text-xs text-blue-400 hover:underline">GCP Logs ↗</a>
+              </td>
+            </tr>`;
+        }).join('');
+
+      } catch (err) {
+        console.error("Dashboard error:", err);
+      }
+    }
+
+    // Auto-fetch on load and poll every 4 seconds
+    fetchStatus();
+    setInterval(fetchStatus, 4000);
+  </script>
+</body>
+</html>
+"""
+
+
+@app.get("/", response_class=HTMLResponse)
+def dashboard() -> HTMLResponse:
+    return HTMLResponse(content=DASHBOARD_HTML)
 
 
 @app.post("/webhook")
