@@ -119,7 +119,7 @@ fi
 # Cloud Run IAM Token for FreeLLMAPI if running inside GCP or with gcloud
 # -----------------------------------------------------------------------------
 if [[ -z "${GOOGLE_ID_TOKEN:-}" && -n "${FREELMAPI_BASE_URL:-}" && "$FREELMAPI_BASE_URL" == https://* ]]; then
-  AUDIENCE="${FREELMAPI_IAP_CLIENT_ID:-${FREELMAPI_BASE_URL%/v1}}"
+  AUDIENCE="${FREELMAPI_BASE_URL%/v1}"
   TOKEN="$(curl -fsS -H 'Metadata-Flavor: Google' \
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${AUDIENCE}&format=full" \
     2>/dev/null || true)"
