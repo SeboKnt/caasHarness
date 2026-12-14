@@ -34,8 +34,17 @@ permissions:
   issues: write
 
 jobs:
-  run-agent:
-    name: "AI Agent Runner"
+  # ---------------------------------------------------------------------------
+  # Variant 1: GitHub Runner (Default / ai-github-runner)
+  # ---------------------------------------------------------------------------
+  github-runner:
+    name: "AI Agent (GitHub Runner)"
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.issue.labels.*.name, 'ai-github-runner') ||
+      (contains(github.event.issue.labels.*.name, 'ai:task') &&
+       !contains(github.event.issue.labels.*.name, 'ai-cloud-run') &&
+       !contains(github.event.issue.labels.*.name, 'ai:cloud-run'))
     runs-on: ubuntu-latest
     env:
       HAS_GCP_KEY: ${{ secrets.GCP_SA_KEY != '' }}
@@ -82,9 +91,44 @@ jobs:
           TEST_COMMAND: ${{ inputs.test_command }}
         run: |
           chmod +x .caas-harness/services/agent/entrypoint.sh
-          # Execute the entrypoint from caas-harness on the current repo
           .caas-harness/services/agent/entrypoint.sh
 
       - name: Cleanup Harness Engine
         if: always()
         run: rm -rf .caas-harness
+
+  # ---------------------------------------------------------------------------
+  # Variant 2: Google Cloud Run (Weg 1: Dynamic GITHUB_TOKEN pass-through)
+  # ---------------------------------------------------------------------------
+  cloud-run:
+    name: "AI Agent (Google Cloud Run)"
+    if: >-
+      contains(github.event.issue.labels.*.name, 'ai-cloud-run') ||
+      contains(github.event.issue.labels.*.name, 'ai:cloud-run')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Trigger Cloud Run Job
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_REGION || 'europe-west3' }}
+          JOB_NAME: ${{ vars.GCP_AGENT_JOB_NAME || 'ai-lab-dev-agent' }}
+          GITHUB_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue_number || github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          echo "Starting Cloud Run Job ${JOB_NAME} for ${GITHUB_REPO} #${ISSUE_NUMBER}..."
+          
+          # Weg 1: GITHUB_TOKEN des aktuellen Repos dynamisch an Cloud Run übergeben
+          gcloud run jobs execute "${JOB_NAME}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --update-env-vars="GITHUB_REPO=${GITHUB_REPO},ISSUE_NUMBER=${ISSUE_NUMBER},GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}" \
+            --wait

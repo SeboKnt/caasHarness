@@ -110,5 +110,5 @@ jobs:
           gcloud run jobs execute "${JOB_NAME}" \
             --project="${GCP_PROJECT_ID}" \
             --region="${GCP_REGION}" \
-            --update-env-vars="GITHUB_REPO=${GITHUB_REPO},ISSUE_NUMBER=${ISSUE_NUMBER}" \
+            --update-env-vars="GITHUB_REPO=${GITHUB_REPO},ISSUE_NUMBER=${ISSUE_NUMBER},GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}" \
             --wait
