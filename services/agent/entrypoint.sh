@@ -143,13 +143,26 @@ if [[ -z "${GOOGLE_ID_TOKEN:-}" && -n "${FREELMAPI_BASE_URL:-}" && "$FREELMAPI_B
   AUDIENCE="${FREELMAPI_BASE_URL%/v1}"
   TOKEN="$(curl -fsS -H 'Metadata-Flavor: Google' \
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${AUDIENCE}&format=full" \
-    2>/dev/null || true)"
+    2>/tmp/token-err.log || true)"
   if [[ -z "$TOKEN" ]] && command -v gcloud >/dev/null 2>&1; then
     TOKEN="$(gcloud auth print-identity-token --audiences="${AUDIENCE}" 2>/dev/null || true)"
   fi
   if [[ -n "$TOKEN" ]]; then
     export GOOGLE_ID_TOKEN="$TOKEN"
+    log "Obtained Google ID token for FreeLLMAPI (${#TOKEN} chars)."
+  else
+    log "Warning: Could not obtain Google ID token for ${AUDIENCE}."
+    if [[ -s /tmp/token-err.log ]]; then
+      log "Token error: $(cat /tmp/token-err.log)"
+    fi
   fi
+fi
+
+# Sanity check FreeLLMAPI connectivity
+if [[ -n "${FREELMAPI_BASE_URL:-}" ]]; then
+  HEALTH_URL="${FREELMAPI_BASE_URL%/v1}/health"
+  HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "X-Serverless-Authorization: Bearer ${GOOGLE_ID_TOKEN:-}" "$HEALTH_URL" 2>/dev/null || echo "000")
+  log "FreeLLMAPI probe (${HEALTH_URL}): HTTP ${HTTP_CODE}"
 fi
 
 # -----------------------------------------------------------------------------
@@ -280,22 +293,21 @@ for RAW_MODEL in "${MODEL_LIST[@]}"; do
   MODEL="$(printf '%s' "$RAW_MODEL" | xargs)"
   [[ -z "$MODEL" ]] && continue
   log "Running OpenCode with model: ${MODEL} (timeout: ${OPENCODE_TIMEOUT})"
-  if timeout "${OPENCODE_TIMEOUT}" opencode run --standalone --auto --format json \
+  set +e
+  timeout "${OPENCODE_TIMEOUT}" opencode run --standalone --auto --format json \
       --model "$MODEL" \
       --title "Issue #${ISSUE_NUMBER}: ${TITLE}" \
-      "$(cat "$PROMPT_FILE")" > "$RESULT_FILE" 2> "$LOG_FILE"; then
+      "$(cat "$PROMPT_FILE")" 2>&1 | tee /tmp/opencode-run.log
+  EXIT_CODE=${PIPESTATUS[0]}
+  set -e
+
+  if [[ "$EXIT_CODE" -eq 0 ]]; then
     MODEL_OK=1
     break
-  fi
-  EXIT_CODE=$?
-  if [[ "$EXIT_CODE" -eq 124 ]]; then
+  elif [[ "$EXIT_CODE" -eq 124 ]]; then
     log "Model ${MODEL} timed out after ${OPENCODE_TIMEOUT}."
   else
     log "Model ${MODEL} failed with exit code ${EXIT_CODE}."
-  fi
-  if [[ -s "$LOG_FILE" ]]; then
-    log "OpenCode error log output:"
-    tail -n 30 "$LOG_FILE" >&2
   fi
 done
 
