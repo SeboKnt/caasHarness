@@ -15,7 +15,10 @@ If the issue is broad, an epic, or contains multiple independent steps:
     --body "Subtask of #<parent_issue_number>: <specific requirements & acceptance criteria>" \
     --label "ai:task"
   ```
-- Because each new issue receives the `ai:task` label, autonomous agent instances will automatically be triggered to work on each sub-task in parallel.
+- Trigger the subtask run immediately:
+  ```bash
+  gh workflow run ai-agent.yml -f issue_number=<subtask_number>
+  ```
 - Leave a summary comment on the parent issue linking to all created sub-issues, then mark the parent issue or close it if no direct code changes are needed here.
 
 ### 2. Implementer Mode (Focused Code Execution)

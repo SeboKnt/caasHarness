@@ -163,8 +163,10 @@ Current branch: \`${BRANCH}\`.
      a) Break the task down into clear, self-contained sub-issues.
      b) Create each sub-issue using GitHub CLI:
         \`gh issue create --repo ${GITHUB_REPO} --title "<Subtask title>" --body "Part of #${ISSUE_NUMBER}: <details>" --label "ai:task"\`
-     c) In this parent issue, post a summary comment listing all created sub-issues.
-     d) If all sub-tasks are delegated and no immediate code changes are needed on this issue, close this issue or add \`ai:done\`.
+     c) Trigger processing for each subtask:
+        \`gh workflow run ai-agent.yml --repo ${GITHUB_REPO} -f issue_number=<subtask_number>\`
+     d) In this parent issue, post a summary comment listing all created sub-issues.
+     e) If all sub-tasks are delegated and no immediate code changes are needed on this issue, close this issue or add \`ai:done\`.
 
 2. **Implementation Mode (Focused Code Changes)**:
    - If this issue is a focused, actionable task:
