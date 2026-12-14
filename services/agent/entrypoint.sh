@@ -105,18 +105,21 @@ cleanup() {
 trap cleanup EXIT
 
 # -----------------------------------------------------------------------------
-# Live Web Terminal (tmate) - Allows jumping into container via browser
+# Live Web Terminal (tmate) - Background (non-blocking)
 # -----------------------------------------------------------------------------
 if command -v tmate >/dev/null 2>&1; then
   mkdir -p /tmp/tmate
-  tmate -S /tmp/tmate/tmate.sock new-session -d >/dev/null 2>&1 || true
-  tmate -S /tmp/tmate/tmate.sock wait tmate-ready >/dev/null 2>&1 || true
-  TMATE_WEB="$(tmate -S /tmp/tmate/tmate.sock display -p '#{tmate_web}' 2>/dev/null || true)"
-  TMATE_SSH="$(tmate -S /tmp/tmate/tmate.sock display -p '#{tmate_ssh}' 2>/dev/null || true)"
-  if [[ -n "$TMATE_WEB" ]]; then
-    log "[TERMINAL_WEB] ${TMATE_WEB}"
-    log "[TERMINAL_SSH] ${TMATE_SSH}"
-  fi
+  (
+    tmate -S /tmp/tmate/tmate.sock new-session -d >/dev/null 2>&1 || true
+    if timeout 6s tmate -S /tmp/tmate/tmate.sock wait tmate-ready >/dev/null 2>&1; then
+      TMATE_WEB="$(tmate -S /tmp/tmate/tmate.sock display -p '#{tmate_web}' 2>/dev/null || true)"
+      TMATE_SSH="$(tmate -S /tmp/tmate/tmate.sock display -p '#{tmate_ssh}' 2>/dev/null || true)"
+      if [[ -n "$TMATE_WEB" ]]; then
+        printf '[agent %s] [TERMINAL_WEB] %s\n' "$(date -u +%H:%M:%S)" "$TMATE_WEB" >&2
+        printf '[agent %s] [TERMINAL_SSH] %s\n' "$(date -u +%H:%M:%S)" "$TMATE_SSH" >&2
+      fi
+    fi
+  ) &
 fi
 
 # -----------------------------------------------------------------------------
