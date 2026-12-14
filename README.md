@@ -34,7 +34,7 @@ Create a repository from the official template in 1 click:
 3. Add your repository to the list and click **Save**.
 
 ### 3. Open an Issue
-- Label **`ai:task`** or **`ai-cloud-run`**: Starts an autonomous worker on Google Cloud Run.
+- Label **`ai:task`**: Starts an autonomous worker on Google Cloud Run.
 - Large issues / Epics are automatically decomposed into parallel sub-tasks by the Lead Architect agent.
 
 ---
@@ -65,7 +65,6 @@ Features:
 
 ```
 .github/workflows/
-  ai-agent.yml                 Default issue workflow for this repository
   build-image.yml              Automated container builds to GHCR (0€ cost)
 
 services/
