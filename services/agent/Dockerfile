@@ -30,7 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       nano \
       vim \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir pyjwt cryptography websockets --break-system-packages
+    && pip install --no-cache-dir pyjwt cryptography websockets pytest --break-system-packages
 
 RUN set -eux; \
     case "${TARGETARCH:-$(dpkg --print-architecture)}" in \

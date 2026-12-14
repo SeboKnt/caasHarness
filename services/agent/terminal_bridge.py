@@ -74,7 +74,8 @@ async def run_terminal() -> None:
         banner = (
             "\r\n\033[1;34m⚡ Willkommen im AI Lab Agent Container!\033[0m\r\n"
             f"\033[1;32m📁 Arbeitsverzeichnis:\033[0m {work_dir}\r\n"
-            "\033[1;33m⚙️  OpenCode TUI:\033[0m       tmux attach -t opencode  (oder: htop, ps aux)\r\n"
+            "\033[1;33m⚙️  OpenCode TUI:\033[0m       opencode --continue  (oder: tmux attach -t opencode)\r\n"
+            "\033[1;36m📊 System Monitoring:\033[0m   htop  (oder: ps aux)\r\n"
             "\033[1;35m💡 Berechtigungen:\033[0m     sudo verf\u00fcgbar (z. B. sudo apt install ...)\r\n\r\n"
         )
         os.write(1, banner.encode("utf-8"))
