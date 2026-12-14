@@ -244,6 +244,10 @@ def api_status(request: Request) -> dict:
     succeeded = [e for e in executions if e["status"] == "SUCCESS"]
     failed = [e for e in executions if e["status"] in {"FAILED", "CANCELLED"}]
 
+    for r in running:
+        logs_data = get_execution_logs(r["name"], limit=25)
+        r["terminal_web"] = logs_data.get("terminal_web")
+
     return {
         "status": "ok",
         "job_name": AGENT_JOB_NAME,
@@ -601,10 +605,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
               <div class="mt-4 pt-3 border-t border-slate-800 flex justify-between items-center text-xs">
                 <span class="font-mono text-slate-500">${w.name}</span>
                 <div class="flex items-center gap-2">
-                  <button onclick="openDrawer('${w.name}', '${w.repo}', '${w.issue}', true)" class="px-2.5 py-1 bg-blue-600/20 hover:bg-blue-600/30 text-blue-400 border border-blue-500/30 rounded font-semibold transition">
+                  ${w.terminal_web ? `
+                    <a href="${w.terminal_web}" target="_blank" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-bold text-xs transition flex items-center gap-1 shadow-sm shadow-emerald-500/20">
+                      <span>🖥️</span> Terminal
+                    </a>
+                  ` : ''}
+                  <button onclick="openDrawer('${w.name}', '${w.repo}', '${w.issue}', true, '${w.log_url}')" class="px-2.5 py-1 bg-blue-600/20 hover:bg-blue-600/30 text-blue-400 border border-blue-500/30 rounded font-semibold transition cursor-pointer">
                     📜 Live Logs
                   </button>
-                  <button onclick="cancelExecution('${w.name}')" class="px-2 py-1 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 rounded transition">
+                  <button onclick="cancelExecution('${w.name}')" title="Worker abbrechen" class="px-2 py-1 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 rounded transition cursor-pointer font-bold">
                     ⏹️
                   </button>
                 </div>
@@ -632,7 +641,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
               <td class="py-3 px-4 font-mono text-xs text-slate-400">${formatDuration(w.duration_seconds)}</td>
               <td class="py-3 px-4 text-xs text-slate-400">${formatTime(w.created_at)}</td>
               <td class="py-3 px-4 text-right space-x-2">
-                <button onclick="openDrawer('${w.name}', '${w.repo}', '${w.issue}', ${w.status === 'RUNNING'})" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-blue-400 hover:text-blue-300 rounded border border-slate-700 font-medium text-xs transition cursor-pointer">
+                <button onclick="openDrawer('${w.name}', '${w.repo}', '${w.issue}', ${w.status === 'RUNNING'}, '${w.log_url}')" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-blue-400 hover:text-blue-300 rounded border border-slate-700 font-medium text-xs transition cursor-pointer">
                   📜 Logs ansehen
                 </button>
               </td>
@@ -644,12 +653,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       }
     }
 
-    async function openDrawer(executionName, repo, issue, isRunning) {
+    async function openDrawer(executionName, repo, issue, isRunning, logUrl) {
       activeDrawerExecution = executionName;
       const drawer = document.getElementById('log-drawer');
       document.getElementById('drawer-title').textContent = `${repo} #${issue}`;
       document.getElementById('drawer-subtitle').textContent = executionName;
-      document.getElementById('drawer-gcp-link').href = `https://console.cloud.google.com/logs/viewer?project=${GCP_PROJECT_ID}&resource=cloud_run_job/job_name/${AGENT_JOB_NAME}`;
+      document.getElementById('drawer-gcp-link').href = logUrl || '#';
+      document.getElementById('drawer-logs').textContent = 'Lade Logs...';
       
       const cancelBtn = document.getElementById('drawer-cancel-btn');
       if (isRunning) {
