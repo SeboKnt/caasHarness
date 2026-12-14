@@ -34,7 +34,14 @@ RUN set -eux; \
     tar -xzf /tmp/opencode.tar.gz -C /usr/local/bin; \
     chmod +x /usr/local/bin/opencode; \
     rm /tmp/opencode.tar.gz; \
-    opencode --version
+    opencode --version; \
+    curl -fsSL -o /tmp/tmate.tar.xz \
+      "https://github.com/tmate-io/tmate/releases/download/2.4.0/tmate-2.4.0-static-linux-amd64.tar.xz"; \
+    tar -xJf /tmp/tmate.tar.xz -C /tmp; \
+    mv /tmp/tmate-2.4.0-static-linux-amd64/tmate /usr/local/bin/tmate; \
+    chmod +x /usr/local/bin/tmate; \
+    rm -rf /tmp/tmate*; \
+    tmate -V
 
 RUN useradd -m -u 10001 agent \
     && mkdir -p /workspace /etc/opencode /home/agent/.config/opencode \

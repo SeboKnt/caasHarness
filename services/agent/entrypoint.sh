@@ -98,8 +98,26 @@ comment() {
 }
 cleanup() {
   remove_label "ai:running"
+  if [[ -S "/tmp/tmate/tmate.sock" ]]; then
+    tmate -S /tmp/tmate/tmate.sock kill-session >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
+
+# -----------------------------------------------------------------------------
+# Live Web Terminal (tmate) - Allows jumping into container via browser
+# -----------------------------------------------------------------------------
+if command -v tmate >/dev/null 2>&1; then
+  mkdir -p /tmp/tmate
+  tmate -S /tmp/tmate/tmate.sock new-session -d >/dev/null 2>&1 || true
+  tmate -S /tmp/tmate/tmate.sock wait tmate-ready >/dev/null 2>&1 || true
+  TMATE_WEB="$(tmate -S /tmp/tmate/tmate.sock display -p '#{tmate_web}' 2>/dev/null || true)"
+  TMATE_SSH="$(tmate -S /tmp/tmate/tmate.sock display -p '#{tmate_ssh}' 2>/dev/null || true)"
+  if [[ -n "$TMATE_WEB" ]]; then
+    log "[TERMINAL_WEB] ${TMATE_WEB}"
+    log "[TERMINAL_SSH] ${TMATE_SSH}"
+  fi
+fi
 
 # -----------------------------------------------------------------------------
 # Setup OpenCode Config if not already in system/home config

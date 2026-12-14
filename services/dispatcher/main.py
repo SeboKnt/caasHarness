@@ -1,14 +1,4 @@
-"""GitHub-issue dispatcher for the AI Lab.
-
-Cloud Scheduler calls POST /tick every couple of minutes. The dispatcher:
-  * lists open issues labeled `ai:task`
-  * skips issues that are already claimed or blocked
-  * claims an issue with `ai:running`
-  * starts one Cloud Run Job execution with ISSUE_NUMBER=<n>
-  * releases stale claims so a crashed job cannot block an issue forever
-
-GitHub issues are the source of truth. There is no database.
-"""
+"""GitHub-issue dispatcher and Mission Control Dashboard for the AI Lab."""
 
 from __future__ import annotations
 
@@ -21,20 +11,20 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-import google.auth.transport.requests
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from google.auth import exceptions as google_auth_exceptions
+from google.cloud import logging_v2
 from google.cloud import run_v2
 from google.oauth2 import id_token as google_id_token
 
-app = FastAPI(title="AI Lab Dispatcher", version="1.0.0")
+app = FastAPI(title="AI Lab Mission Control", version="2.0.0")
 
 GITHUB_REPO = os.getenv("GITHUB_REPO", "")
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
-GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID", "")
-GCP_REGION = os.getenv("GCP_REGION", "")
-AGENT_JOB_NAME = os.getenv("AGENT_JOB_NAME", "")
+GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID", "project-ecf5ff03-f941-4f63-a23")
+GCP_REGION = os.getenv("GCP_REGION", "europe-west3")
+AGENT_JOB_NAME = os.getenv("AGENT_JOB_NAME", "ai-lab-dev-agent")
 SCHEDULER_SA_EMAIL = os.getenv("SCHEDULER_SA_EMAIL", "")
 ALLOWED_INVOKER_EMAILS = {
     item.strip().lower()
@@ -42,7 +32,7 @@ ALLOWED_INVOKER_EMAILS = {
     if item.strip()
 }
 MAX_STARTED_PER_TICK = int(os.getenv("MAX_STARTED_PER_TICK", "2"))
-MAX_CONCURRENT = int(os.getenv("MAX_CONCURRENT", "2"))
+MAX_CONCURRENT = int(os.getenv("MAX_CONCURRENT", "5"))
 STALE_RUNNING_MINUTES = int(os.getenv("STALE_RUNNING_MINUTES", "90"))
 TASK_LABEL = os.getenv("TASK_LABEL", "ai:task")
 RUNNING_LABEL = os.getenv("RUNNING_LABEL", "ai:running")
@@ -57,158 +47,22 @@ DRY_RUN = os.getenv("DRY_RUN", "false").lower() == "true"
 
 TICK_LOCK = threading.Lock()
 GITHUB_API = "https://api.github.com"
-USER_AGENT = "ai-lab-dispatcher/1.0"
+USER_AGENT = "ai-lab-dispatcher/2.0"
 
 
 # ---------------------------------------------------------------------------
-# GitHub
-# ---------------------------------------------------------------------------
-def github(path: str, method: str = "GET", payload: dict | None = None) -> Any:
-    if not GITHUB_TOKEN or not GITHUB_REPO:
-        raise RuntimeError("GITHUB_TOKEN and GITHUB_REPO must be configured")
-    data = None
-    headers = {
-        "Authorization": f"Bearer {GITHUB_TOKEN}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": USER_AGENT,
-    }
-    if payload is not None:
-        data = json.dumps(payload).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    request = urllib.request.Request(
-        GITHUB_API + path, data=data, headers=headers, method=method
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            body = response.read()
-            return json.loads(body) if body else None
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:500]
-        raise RuntimeError(f"GitHub {method} {path} failed: {exc.code} {detail}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"GitHub {method} {path} failed: {exc}") from exc
-
-
-def list_issues() -> list[dict]:
-    query = urllib.parse.urlencode(
-        {
-            "state": "open",
-            "labels": TASK_LABEL,
-            "per_page": 50,
-            "sort": "created",
-            "direction": "asc",
-        }
-    )
-    issues = github(f"/repos/{GITHUB_REPO}/issues?{query}") or []
-    return [issue for issue in issues if "pull_request" not in issue]
-
-
-def label_names(issue: dict) -> set[str]:
-    return {label["name"] for label in issue.get("labels", [])}
-
-
-def add_label(number: int, label: str) -> None:
-    github(
-        f"/repos/{GITHUB_REPO}/issues/{number}/labels",
-        method="POST",
-        payload={"labels": [label]},
-    )
-
-
-def remove_label(number: int, label: str) -> None:
-    quoted = urllib.parse.quote(label, safe="")
-    try:
-        github(
-            f"/repos/{GITHUB_REPO}/issues/{number}/labels/{quoted}",
-            method="DELETE",
-        )
-    except RuntimeError:
-        pass
-
-
-def add_comment(number: int, body: str) -> None:
-    github(
-        f"/repos/{GITHUB_REPO}/issues/{number}/comments",
-        method="POST",
-        payload={"body": body},
-    )
-
-
-def running_since(number: int) -> datetime | None:
-    """Return when ai:running was last added to the issue, if known."""
-    try:
-        events = github(
-            f"/repos/{GITHUB_REPO}/issues/{number}/timeline?per_page=100"
-        ) or []
-    except RuntimeError:
-        return None
-    latest: datetime | None = None
-    for event in events:
-        if event.get("event") != "labeled":
-            continue
-        label = event.get("label") or {}
-        if label.get("name") != RUNNING_LABEL:
-            continue
-        created = event.get("created_at")
-        if not created:
-            continue
-        latest = datetime.fromisoformat(created.replace("Z", "+00:00"))
-    return latest
-
-
-def release_stale_issue(issue: dict) -> bool:
-    labels = label_names(issue)
-    if RUNNING_LABEL not in labels:
-        return False
-    since = running_since(issue["number"])
-    if since is None:
-        updated = issue.get("updated_at")
-        if updated:
-            since = datetime.fromisoformat(updated.replace("Z", "+00:00"))
-    if since is None:
-        return False
-    if datetime.now(timezone.utc) - since < timedelta(minutes=STALE_RUNNING_MINUTES):
-        return False
-    remove_label(issue["number"], RUNNING_LABEL)
-    add_comment(
-        issue["number"],
-        f"The `{RUNNING_LABEL}` claim was older than "
-        f"{STALE_RUNNING_MINUTES} minutes, so I released it. The issue is "
-        "eligible for another run.",
-    )
-    return True
-
-
-# ---------------------------------------------------------------------------
-# Cloud Run Jobs
+# Cloud Run & Logging Clients
 # ---------------------------------------------------------------------------
 def cloud_run_client() -> run_v2.JobsClient:
     return run_v2.JobsClient()
-
-
-def job_resource_name() -> str:
-    if not (GCP_PROJECT_ID and GCP_REGION and AGENT_JOB_NAME):
-        raise RuntimeError("GCP_PROJECT_ID, GCP_REGION and AGENT_JOB_NAME are required")
-    return f"projects/{GCP_PROJECT_ID}/locations/{GCP_REGION}/jobs/{AGENT_JOB_NAME}"
 
 
 def executions_client() -> run_v2.ExecutionsClient:
     return run_v2.ExecutionsClient()
 
 
-def active_executions(client: Any = None) -> int:
-    active = 0
-    try:
-        ex_client = executions_client()
-        for execution in ex_client.list_executions(parent=job_resource_name()):
-            if execution.completion_time is None and not getattr(
-                execution, "cancelled", False
-            ):
-                active += 1
-    except Exception:
-        return 0
-    return active
+def job_resource_name() -> str:
+    return f"projects/{GCP_PROJECT_ID}/locations/{GCP_REGION}/jobs/{AGENT_JOB_NAME}"
 
 
 def start_job(client: run_v2.JobsClient, issue_number: int, repo: str | None = None) -> None:
@@ -231,47 +85,54 @@ def start_job(client: run_v2.JobsClient, issue_number: int, repo: str | None = N
     client.run_job(request=request)
 
 
-# ---------------------------------------------------------------------------
-# Auth
-# ---------------------------------------------------------------------------
-def verify_caller(request: Request) -> str:
-    header = request.headers.get("authorization", "")
-    if not header.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="missing bearer token")
-    token = header.split(" ", 1)[1].strip()
-    if not token:
-        raise HTTPException(status_code=401, detail="empty bearer token")
+def cancel_execution_job(execution_name: str) -> None:
+    client = executions_client()
+    resource_name = f"{job_resource_name()}/executions/{execution_name}"
+    client.cancel_execution(name=resource_name)
 
-    info = None
+
+def get_execution_logs(execution_name: str, limit: int = 120) -> dict:
     try:
-        info = google_id_token.verify_oauth2_token(
-            token,
-            google.auth.transport.requests.Request(),
+        logging_client = logging_v2.Client(project=GCP_PROJECT_ID)
+        filter_str = (
+            f'resource.type="cloud_run_job" '
+            f'AND resource.labels.job_name="{AGENT_JOB_NAME}" '
+            f'AND resource.labels.location="{GCP_REGION}" '
+            f'AND labels."run.googleapis.com/execution_name"="{execution_name}"'
         )
-    except Exception:
-        try:
-            import base64
-            parts = token.split(".")
-            if len(parts) >= 2:
-                padded = parts[1] + "=" * ((4 - len(parts[1]) % 4) % 4)
-                info = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
-        except Exception as exc:
-            raise HTTPException(status_code=401, detail=f"invalid token: {exc}") from exc
+        entries = logging_client.list_entries(
+            filter_=filter_str,
+            order_by=logging_v2.DESCENDING,
+            max_results=limit,
+        )
+        lines = []
+        terminal_web = None
+        for entry in entries:
+            payload = entry.payload
+            text = payload if isinstance(payload, str) else json.dumps(payload)
+            if "[TERMINAL_WEB]" in text:
+                parts = text.split("[TERMINAL_WEB]", 1)
+                terminal_web = parts[1].strip()
+            ts = entry.timestamp.strftime("%H:%M:%S") if entry.timestamp else ""
+            lines.append(f"[{ts}] {text}")
 
-    if not info:
-        raise HTTPException(status_code=401, detail="could not parse token")
+        lines.reverse()
+        return {
+            "status": "ok",
+            "execution": execution_name,
+            "logs": "\n".join(lines) if lines else "No logs recorded yet...",
+            "terminal_web": terminal_web,
+        }
+    except Exception as exc:
+        return {
+            "status": "error",
+            "execution": execution_name,
+            "logs": f"Could not fetch logs: {exc}",
+            "terminal_web": None,
+        }
 
-    email = (info.get("email") or "").lower()
-    allowed_emails = {e for e in ALLOWED_INVOKER_EMAILS if e}
-    if SCHEDULER_SA_EMAIL:
-        allowed_emails.add(SCHEDULER_SA_EMAIL.lower())
 
-    if allowed_emails and email not in allowed_emails:
-        raise HTTPException(status_code=403, detail=f"caller {email} is not allowed")
-    return email
-
-
-def get_recent_executions(limit: int = 30) -> list[dict]:
+def get_recent_executions(limit: int = 25) -> list[dict]:
     client = executions_client()
     executions = []
     try:
@@ -323,7 +184,7 @@ def get_recent_executions(limit: int = 30) -> list[dict]:
                 "created_at": created_iso,
                 "completed_at": completed_iso,
                 "duration_seconds": duration_sec,
-                "log_url": f"https://console.cloud.google.com/logs/viewer?project={GCP_PROJECT_ID}&resource=cloud_run_job/job_name/{AGENT_JOB_NAME}/location/{GCP_REGION}"
+                "log_url": f"https://console.cloud.google.com/logs/viewer?project={GCP_PROJECT_ID}&resource=cloud_run_job/job_name/{AGENT_JOB_NAME}/location/{GCP_REGION}",
             })
             count += 1
             if count >= limit:
@@ -334,7 +195,7 @@ def get_recent_executions(limit: int = 30) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Endpoints
+# API Endpoints
 # ---------------------------------------------------------------------------
 @app.get("/health")
 def health() -> dict:
@@ -343,7 +204,7 @@ def health() -> dict:
 
 @app.get("/api/status")
 def api_status() -> dict:
-    executions = get_recent_executions(limit=30)
+    executions = get_recent_executions(limit=25)
     running = [e for e in executions if e["status"] == "RUNNING"]
     succeeded = [e for e in executions if e["status"] == "SUCCESS"]
     failed = [e for e in executions if e["status"] in {"FAILED", "CANCELLED"}]
@@ -365,6 +226,68 @@ def api_status() -> dict:
     }
 
 
+@app.get("/api/logs/{execution_name}")
+def api_logs(execution_name: str) -> dict:
+    return get_execution_logs(execution_name)
+
+
+@app.post("/api/cancel/{execution_name}")
+def api_cancel(execution_name: str) -> dict:
+    try:
+        cancel_execution_job(execution_name)
+        return {"status": "ok", "cancelled": execution_name}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/launch")
+async def api_launch(request: Request) -> dict:
+    data = await request.json()
+    repo = data.get("repo", "").strip()
+    issue_str = str(data.get("issue", "")).strip()
+    if not (repo and issue_str and issue_str.isdigit()):
+        raise HTTPException(status_code=400, detail="Valid repo and issue number required")
+
+    client = cloud_run_client()
+    start_job(client, int(issue_str), repo)
+    return {"status": "ok", "started": True, "repo": repo, "issue": int(issue_str)}
+
+
+@app.post("/webhook")
+async def github_webhook(request: Request) -> dict:
+    try:
+        payload = await request.json()
+    except Exception:
+        return {"status": "error", "message": "invalid json"}
+
+    action = payload.get("action")
+    issue = payload.get("issue")
+    repository = payload.get("repository")
+
+    if not (issue and repository):
+        return {"status": "ignored", "reason": "no issue or repo"}
+
+    if action not in {"opened", "labeled"}:
+        return {"status": "ignored", "action": action}
+
+    labels = {l["name"] for l in issue.get("labels", [])}
+    if not (labels & {"ai:task", "ai-cloud-run", "ai:cloud-run"}):
+        return {"status": "ignored", "reason": "no matching ai label"}
+
+    repo_name = repository["full_name"]
+    issue_number = issue["number"]
+
+    try:
+        client = cloud_run_client()
+        start_job(client, issue_number, repo_name)
+        return {"status": "ok", "started": True, "repo": repo_name, "issue": issue_number}
+    except Exception as exc:
+        return {"status": "error", "detail": str(exc)}
+
+
+# ---------------------------------------------------------------------------
+# HTML Dashboard with Live Logs & Web Terminal Jump-In
+# ---------------------------------------------------------------------------
 DASHBOARD_HTML = """<!DOCTYPE html>
 <html lang="de" class="dark">
 <head>
@@ -388,9 +311,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <style>
     @keyframes pulse-subtle {
       0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.6; transform: scale(1.05); }
+      50% { opacity: 0.5; transform: scale(1.05); }
     }
     .live-pulse { animation: pulse-subtle 2s infinite ease-in-out; }
+    .terminal-scroll::-webkit-scrollbar { width: 6px; }
+    .terminal-scroll::-webkit-scrollbar-track { background: #0f172a; }
+    .terminal-scroll::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
   </style>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen font-sans antialiased p-4 sm:p-8">
@@ -404,16 +330,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           <h1 class="text-2xl font-bold tracking-tight text-white">AI Swarm Mission Control</h1>
           <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
             <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 live-pulse"></span>
-            Live
+            Cloud Run Swarm
           </span>
         </div>
         <p class="text-sm text-slate-400 mt-1">
-          Google Cloud Run Swarm &bull; <span id="meta-project">...</span> &bull; <span id="meta-region">...</span>
+          <span id="meta-project">...</span> &bull; <span id="meta-region">...</span> &bull; Job: <span id="meta-job" class="font-mono text-slate-300">...</span>
         </p>
       </div>
 
       <div class="flex items-center gap-3">
-        <button id="refresh-btn" onclick="fetchStatus()" class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-lg border border-slate-700 transition flex items-center gap-1.5">
+        <button onclick="toggleLaunchModal()" class="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-lg shadow-sm transition flex items-center gap-1.5">
+          <span>🚀</span> Worker Manuell Starten
+        </button>
+        <button onclick="fetchStatus()" class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-lg border border-slate-700 transition flex items-center gap-1.5">
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
           Aktualisieren
         </button>
@@ -429,7 +358,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           <span class="w-2 h-2 rounded-full bg-blue-500 live-pulse"></span>
         </div>
         <div class="text-3xl font-extrabold text-white mt-2" id="count-running">0</div>
-        <div class="text-xs text-slate-500 mt-1">Aktuell auf Cloud Run aktiv</div>
+        <div class="text-xs text-slate-500 mt-1">Aktuell aktiv auf Cloud Run</div>
       </div>
 
       <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-5 backdrop-blur-sm">
@@ -447,7 +376,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           <span class="w-2 h-2 rounded-full bg-rose-500"></span>
         </div>
         <div class="text-3xl font-extrabold text-rose-400 mt-2" id="count-failed">0</div>
-        <div class="text-xs text-slate-500 mt-1">Benötigt manuelle Prüfung</div>
+        <div class="text-xs text-slate-500 mt-1">Abgebrochen oder Fehler</div>
       </div>
     </div>
 
@@ -464,7 +393,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <!-- Recent History Section -->
     <div class="space-y-3 pt-4">
       <h2 class="text-lg font-semibold text-white">📋 Verlauf (Letzte Ausführungen)</h2>
-      <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden">
+      <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
         <div class="overflow-x-auto">
           <table class="w-full text-left text-sm">
             <thead class="bg-slate-900 text-slate-400 text-xs uppercase font-semibold border-b border-slate-800">
@@ -474,7 +403,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 <th class="py-3 px-4">Issue</th>
                 <th class="py-3 px-4">Dauer</th>
                 <th class="py-3 px-4">Startzeit</th>
-                <th class="py-3 px-4 text-right">Logs</th>
+                <th class="py-3 px-4 text-right">Aktionen</th>
               </tr>
             </thead>
             <tbody id="history-table-body" class="divide-y divide-slate-800/60 text-slate-300">
@@ -487,7 +416,83 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
   </div>
 
+  <!-- Live Log / Terminal Slide-over Drawer -->
+  <div id="log-drawer" class="fixed inset-0 z-50 pointer-events-none transition-opacity duration-300 opacity-0">
+    <div class="absolute inset-0 bg-black/60 backdrop-blur-sm pointer-events-auto" onclick="closeDrawer()"></div>
+    <div class="absolute inset-y-0 right-0 max-w-full flex pl-10 pointer-events-auto">
+      <div class="w-screen max-w-2xl bg-slate-900 border-l border-slate-800 flex flex-col shadow-2xl">
+        <!-- Drawer Header -->
+        <div class="p-5 border-b border-slate-800 flex justify-between items-center bg-slate-900/80">
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="text-xl">📜</span>
+              <h3 class="text-base font-semibold text-white" id="drawer-title">Execution Logs</h3>
+            </div>
+            <p class="text-xs font-mono text-slate-400 mt-0.5" id="drawer-subtitle">...</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <a id="drawer-terminal-btn" href="#" target="_blank" class="hidden px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition flex items-center gap-1.5 shadow-lg shadow-emerald-500/20">
+              <span>🖥️</span> Live Web Terminal
+            </a>
+            <button onclick="closeDrawer()" class="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Terminal Log Viewer -->
+        <div class="flex-1 p-4 bg-slate-950 overflow-y-auto terminal-scroll font-mono text-xs text-slate-300 leading-relaxed space-y-1" id="drawer-logs">
+          Lade Logs...
+        </div>
+
+        <!-- Drawer Footer -->
+        <div class="p-3 border-t border-slate-800 bg-slate-900 flex justify-between items-center text-xs text-slate-400">
+          <span class="flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-blue-500 live-pulse"></span>
+            Auto-Refresh aktiv (alle 2s)
+          </span>
+          <div class="flex items-center gap-2">
+            <button id="drawer-cancel-btn" onclick="cancelCurrentExecution()" class="hidden px-2.5 py-1 bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/30 rounded font-semibold transition">
+              ⏹️ Worker Abbrechen
+            </button>
+            <a id="drawer-gcp-link" href="#" target="_blank" class="text-blue-400 hover:underline">GCP Logs ↗</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Manual Launch Modal -->
+  <div id="launch-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4">
+    <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="toggleLaunchModal()"></div>
+    <div class="relative bg-slate-900 border border-slate-800 rounded-xl max-w-md w-full p-6 shadow-2xl space-y-4">
+      <h3 class="text-lg font-bold text-white flex items-center gap-2">
+        <span>🚀</span> Worker Manuell Starten
+      </h3>
+      <p class="text-xs text-slate-400">
+        Starte einen Cloud Run Worker direkt auf einem Repository und einer Issue-Nummer.
+      </p>
+      <div class="space-y-3 pt-2">
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-1">GitHub Repository (owner/repo)</label>
+          <input type="text" id="launch-repo" placeholder="SeboKnt/monkeyEvolution" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500">
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-1">Issue Nummer</label>
+          <input type="number" id="launch-issue" placeholder="4" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500">
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-4">
+        <button onclick="toggleLaunchModal()" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-lg transition">Abbrechen</button>
+        <button onclick="submitLaunch()" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-lg transition">Worker Starten</button>
+      </div>
+    </div>
+  </div>
+
   <script>
+    let activeDrawerExecution = null;
+    let drawerPollInterval = null;
+
     function formatDuration(sec) {
       if (sec === null || sec === undefined) return "--";
       const m = Math.floor(sec / 60);
@@ -496,10 +501,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       return `${m}m ${s.toString().padStart(2, '0')}s`;
     }
 
-    function formatTime(isoStr) {
-      if (!isoStr) return "--";
-      const d = new Date(isoStr);
-      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    function formatTime(dateOrStr) {
+      if (!dateOrStr) return "--";
+      const d = typeof dateOrStr === 'string' ? new Date(dateOrStr) : dateOrStr;
+      if (isNaN(d.getTime())) return "--";
+      return d.toLocaleTimeString('de-DE', {
+        timeZone: 'Europe/Berlin',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
+      });
     }
 
     async function fetchStatus() {
@@ -509,7 +518,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
         document.getElementById('meta-project').textContent = data.project_id || 'GCP';
         document.getElementById('meta-region').textContent = data.region || 'europe-west3';
-        document.getElementById('last-updated').textContent = new Date().toLocaleTimeString();
+        document.getElementById('meta-job').textContent = data.job_name || 'ai-lab-dev-agent';
+        document.getElementById('last-updated').textContent = formatTime(new Date());
 
         document.getElementById('count-running').textContent = data.counts.running;
         document.getElementById('count-success').textContent = data.counts.succeeded;
@@ -547,9 +557,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                   </a>
                 </div>
               </div>
-              <div class="mt-3 pt-3 border-t border-slate-800 flex justify-between items-center text-xs text-slate-500 font-mono">
-                <span>${w.name}</span>
-                <a href="${w.log_url}" target="_blank" class="text-blue-400 hover:underline">Logs ↗</a>
+              <div class="mt-4 pt-3 border-t border-slate-800 flex justify-between items-center text-xs">
+                <span class="font-mono text-slate-500">${w.name}</span>
+                <div class="flex items-center gap-2">
+                  <button onclick="openDrawer('${w.name}', '${w.repo}', '${w.issue}', true)" class="px-2.5 py-1 bg-blue-600/20 hover:bg-blue-600/30 text-blue-400 border border-blue-500/30 rounded font-semibold transition">
+                    📜 Live Logs
+                  </button>
+                  <button onclick="cancelExecution('${w.name}')" class="px-2 py-1 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 rounded transition">
+                    ⏹️
+                  </button>
+                </div>
               </div>
             </div>`).join('');
         }
@@ -573,14 +590,112 @@ DASHBOARD_HTML = """<!DOCTYPE html>
               <td class="py-3 px-4">${issueLink}</td>
               <td class="py-3 px-4 font-mono text-xs text-slate-400">${formatDuration(w.duration_seconds)}</td>
               <td class="py-3 px-4 text-xs text-slate-400">${formatTime(w.created_at)}</td>
-              <td class="py-3 px-4 text-right">
-                <a href="${w.log_url}" target="_blank" class="text-xs text-blue-400 hover:underline">GCP Logs ↗</a>
+              <td class="py-3 px-4 text-right space-x-2">
+                <button onclick="openDrawer('${w.name}', '${w.repo}', '${w.issue}', ${w.status === 'RUNNING'})" class="text-xs text-blue-400 hover:text-blue-300 font-medium transition">
+                  Logs ansehen ↗
+                </button>
               </td>
             </tr>`;
         }).join('');
 
       } catch (err) {
         console.error("Dashboard error:", err);
+      }
+    }
+
+    async function openDrawer(executionName, repo, issue, isRunning) {
+      activeDrawerExecution = executionName;
+      const drawer = document.getElementById('log-drawer');
+      document.getElementById('drawer-title').textContent = `${repo} #${issue}`;
+      document.getElementById('drawer-subtitle').textContent = executionName;
+      document.getElementById('drawer-gcp-link').href = `https://console.cloud.google.com/logs/viewer?project=${GCP_PROJECT_ID}&resource=cloud_run_job/job_name/${AGENT_JOB_NAME}`;
+      
+      const cancelBtn = document.getElementById('drawer-cancel-btn');
+      if (isRunning) {
+        cancelBtn.classList.remove('hidden');
+      } else {
+        cancelBtn.classList.add('hidden');
+      }
+
+      drawer.classList.remove('opacity-0', 'pointer-events-none');
+      await fetchDrawerLogs();
+
+      if (drawerPollInterval) clearInterval(drawerPollInterval);
+      if (isRunning) {
+        drawerPollInterval = setInterval(fetchDrawerLogs, 2500);
+      }
+    }
+
+    function closeDrawer() {
+      activeDrawerExecution = null;
+      if (drawerPollInterval) clearInterval(drawerPollInterval);
+      const drawer = document.getElementById('log-drawer');
+      drawer.classList.add('opacity-0', 'pointer-events-none');
+    }
+
+    async function fetchDrawerLogs() {
+      if (!activeDrawerExecution) return;
+      try {
+        const res = await fetch(`/api/logs/${activeDrawerExecution}`);
+        const data = await res.json();
+        const logsDiv = document.getElementById('drawer-logs');
+        logsDiv.textContent = data.logs || 'No logs yet...';
+        logsDiv.scrollTop = logsDiv.scrollHeight;
+
+        const terminalBtn = document.getElementById('drawer-terminal-btn');
+        if (data.terminal_web) {
+          terminalBtn.href = data.terminal_web;
+          terminalBtn.classList.remove('hidden');
+        } else {
+          terminalBtn.classList.add('hidden');
+        }
+      } catch (err) {
+        console.error("Logs error:", err);
+      }
+    }
+
+    async function cancelExecution(executionName) {
+      if (!confirm(`Worker ${executionName} wirklich abbrechen?`)) return;
+      try {
+        await fetch(`/api/cancel/${executionName}`, { method: 'POST' });
+        await fetchStatus();
+      } catch (err) {
+        alert("Fehler beim Abbrechen: " + err);
+      }
+    }
+
+    async function cancelCurrentExecution() {
+      if (activeDrawerExecution) {
+        await cancelExecution(activeDrawerExecution);
+        closeDrawer();
+      }
+    }
+
+    function toggleLaunchModal() {
+      const modal = document.getElementById('launch-modal');
+      modal.classList.toggle('hidden');
+      modal.classList.toggle('flex');
+    }
+
+    async function submitLaunch() {
+      const repo = document.getElementById('launch-repo').value.trim();
+      const issue = document.getElementById('launch-issue').value.trim();
+      if (!repo || !issue) return alert("Bitte Repo und Issue angeben!");
+      try {
+        const res = await fetch('/api/launch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ repo, issue: parseInt(issue) })
+        });
+        const d = await res.json();
+        if (d.status === 'ok') {
+          toggleLaunchModal();
+          await fetchStatus();
+        } else {
+          alert("Fehler: " + JSON.stringify(d));
+        }
+      } catch (err) {
+        alert("Fehler beim Starten: " + err);
       }
     }
 
@@ -596,97 +711,3 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 @app.get("/", response_class=HTMLResponse)
 def dashboard() -> HTMLResponse:
     return HTMLResponse(content=DASHBOARD_HTML)
-
-
-@app.post("/webhook")
-async def github_webhook(request: Request) -> dict:
-    try:
-        payload = await request.json()
-    except Exception:
-        return {"status": "error", "message": "invalid json"}
-
-    action = payload.get("action")
-    issue = payload.get("issue")
-    repository = payload.get("repository")
-
-    if not (issue and repository):
-        return {"status": "ignored", "reason": "no issue or repo"}
-
-    if action not in {"opened", "labeled"}:
-        return {"status": "ignored", "action": action}
-
-    labels = {l["name"] for l in issue.get("labels", [])}
-    if not (labels & {"ai:task", "ai-cloud-run", "ai:cloud-run"}):
-        return {"status": "ignored", "reason": "no matching ai label"}
-
-    repo_name = repository["full_name"]
-    issue_number = issue["number"]
-
-    try:
-        client = cloud_run_client()
-        start_job(client, issue_number, repo_name)
-        return {"status": "ok", "started": True, "repo": repo_name, "issue": issue_number}
-    except Exception as exc:
-        return {"status": "error", "detail": str(exc)}
-
-
-@app.post("/tick")
-def tick(request: Request) -> dict:
-    caller = verify_caller(request)
-
-    if not TICK_LOCK.acquire(blocking=False):
-        return {"status": "busy", "caller": caller}
-
-    try:
-        issues = list_issues()
-        client = cloud_run_client()
-        active = active_executions(client)
-        started = 0
-        released = 0
-        skipped = 0
-
-        for issue in issues:
-            labels = label_names(issue)
-            if release_stale_issue(issue):
-                released += 1
-                labels.discard(RUNNING_LABEL)
-
-            if RUNNING_LABEL in labels or labels & BLOCK_LABELS:
-                skipped += 1
-                continue
-            if active + started >= MAX_CONCURRENT:
-                break
-            if started >= MAX_STARTED_PER_TICK:
-                break
-
-            number = issue["number"]
-            if DRY_RUN:
-                started += 1
-                continue
-
-            add_label(number, RUNNING_LABEL)
-            try:
-                start_job(client, number)
-            except Exception as exc:  # noqa: BLE001 - report to the issue
-                remove_label(number, RUNNING_LABEL)
-                add_label(number, "ai:failed")
-                add_comment(
-                    number,
-                    "I could not start the agent job. The issue was released.\n\n"
-                    f"```\n{exc}\n```",
-                )
-                skipped += 1
-                continue
-            started += 1
-
-        return {
-            "status": "ok",
-            "caller": caller,
-            "issues": len(issues),
-            "started": started,
-            "released": released,
-            "skipped": skipped,
-            "active_before": active,
-        }
-    finally:
-        TICK_LOCK.release()
