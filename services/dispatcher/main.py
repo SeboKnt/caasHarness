@@ -417,10 +417,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   </div>
 
   <!-- Live Log / Terminal Slide-over Drawer -->
-  <div id="log-drawer" class="fixed inset-0 z-50 pointer-events-none transition-opacity duration-300 opacity-0">
-    <div class="absolute inset-0 bg-black/60 backdrop-blur-sm pointer-events-auto" onclick="closeDrawer()"></div>
-    <div class="absolute inset-y-0 right-0 max-w-full flex pl-10 pointer-events-auto">
-      <div class="w-screen max-w-2xl bg-slate-900 border-l border-slate-800 flex flex-col shadow-2xl">
+  <div id="log-drawer" class="fixed inset-0 z-50 hidden">
+    <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeDrawer()"></div>
+    <div class="absolute inset-y-0 right-0 max-w-full flex pl-10">
+      <div class="w-screen max-w-2xl bg-slate-900 border-l border-slate-800 flex flex-col shadow-2xl relative z-10">
         <!-- Drawer Header -->
         <div class="p-5 border-b border-slate-800 flex justify-between items-center bg-slate-900/80">
           <div>
@@ -431,10 +431,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             <p class="text-xs font-mono text-slate-400 mt-0.5" id="drawer-subtitle">...</p>
           </div>
           <div class="flex items-center gap-2">
-            <a id="drawer-terminal-btn" href="#" target="_blank" class="hidden px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition flex items-center gap-1.5 shadow-lg shadow-emerald-500/20">
+            <a id="drawer-terminal-btn" href="#" target="_blank" class="hidden px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition flex items-center gap-1.5 shadow-lg shadow-emerald-500/20 cursor-pointer">
               <span>🖥️</span> Live Web Terminal
             </a>
-            <button onclick="closeDrawer()" class="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition">
+            <button onclick="closeDrawer()" class="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition cursor-pointer">
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
             </button>
           </div>
@@ -452,7 +452,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             Auto-Refresh aktiv (alle 2s)
           </span>
           <div class="flex items-center gap-2">
-            <button id="drawer-cancel-btn" onclick="cancelCurrentExecution()" class="hidden px-2.5 py-1 bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/30 rounded font-semibold transition">
+            <button id="drawer-cancel-btn" onclick="cancelCurrentExecution()" class="hidden px-2.5 py-1 bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/30 rounded font-semibold transition cursor-pointer">
               ⏹️ Worker Abbrechen
             </button>
             <a id="drawer-gcp-link" href="#" target="_blank" class="text-blue-400 hover:underline">GCP Logs ↗</a>
@@ -591,8 +591,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
               <td class="py-3 px-4 font-mono text-xs text-slate-400">${formatDuration(w.duration_seconds)}</td>
               <td class="py-3 px-4 text-xs text-slate-400">${formatTime(w.created_at)}</td>
               <td class="py-3 px-4 text-right space-x-2">
-                <button onclick="openDrawer('${w.name}', '${w.repo}', '${w.issue}', ${w.status === 'RUNNING'})" class="text-xs text-blue-400 hover:text-blue-300 font-medium transition">
-                  Logs ansehen ↗
+                <button onclick="openDrawer('${w.name}', '${w.repo}', '${w.issue}', ${w.status === 'RUNNING'})" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-blue-400 hover:text-blue-300 rounded border border-slate-700 font-medium text-xs transition cursor-pointer">
+                  📜 Logs ansehen
                 </button>
               </td>
             </tr>`;
@@ -617,7 +617,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         cancelBtn.classList.add('hidden');
       }
 
-      drawer.classList.remove('opacity-0', 'pointer-events-none');
+      drawer.classList.remove('hidden');
+      drawer.classList.add('flex');
       await fetchDrawerLogs();
 
       if (drawerPollInterval) clearInterval(drawerPollInterval);
@@ -630,7 +631,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       activeDrawerExecution = null;
       if (drawerPollInterval) clearInterval(drawerPollInterval);
       const drawer = document.getElementById('log-drawer');
-      drawer.classList.add('opacity-0', 'pointer-events-none');
+      drawer.classList.add('hidden');
+      drawer.classList.remove('flex');
     }
 
     async function fetchDrawerLogs() {
@@ -673,8 +675,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     function toggleLaunchModal() {
       const modal = document.getElementById('launch-modal');
-      modal.classList.toggle('hidden');
-      modal.classList.toggle('flex');
+      if (modal.classList.contains('hidden')) {
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+        const repoInput = document.getElementById('launch-repo');
+        if (repoInput) setTimeout(() => repoInput.focus(), 50);
+      } else {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      }
     }
 
     async function submitLaunch() {
