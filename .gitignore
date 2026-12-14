@@ -1,6 +1,7 @@
 # Terraform
 terraform/.terraform/
 terraform/.terraform.lock.hcl
+terraform/*.lock.info
 terraform/terraform.tfstate
 terraform/terraform.tfstate.*
 terraform/*.tfvars
@@ -27,3 +28,11 @@ docker-compose.txt
 
 # build workspace
 .build/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Temp notes
+issue.txt

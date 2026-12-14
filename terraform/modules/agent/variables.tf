@@ -87,3 +87,28 @@ variable "dispatcher_invoker_emails" {
   type        = list(string)
   default     = []
 }
+
+variable "enable_iap" {
+  description = "Enable Identity-Aware Proxy on the dispatcher Cloud Run service."
+  type        = bool
+  default     = true
+}
+
+variable "iap_client_id" {
+  description = "Custom OAuth client ID for external IAP access."
+  type        = string
+  default     = ""
+}
+
+variable "iap_client_secret" {
+  description = "Custom OAuth client secret for external IAP access."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "iap_accessor_members" {
+  description = "IAM members allowed to access the dispatcher through Identity-Aware Proxy."
+  type        = list(string)
+  default     = []
+}

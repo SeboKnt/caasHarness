@@ -81,6 +81,25 @@ variable "freellm_invoker_members" {
   default     = []
 }
 
+variable "freellm_enable_iap" {
+  description = "Enable Identity-Aware Proxy on FreeLLMAPI for browser access with Google account."
+  type        = bool
+  default     = true
+}
+
+variable "freellm_iap_client_id" {
+  description = "Custom OAuth client ID for external IAP access."
+  type        = string
+  default     = ""
+}
+
+variable "freellm_iap_client_secret" {
+  description = "Custom OAuth client secret for external IAP access."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
 # ---------------------------------------------------------------------------
 # Agent and dispatcher behaviour
 # ---------------------------------------------------------------------------
@@ -212,4 +231,49 @@ variable "freellmapi_encryption_key" {
   type        = string
   default     = ""
   sensitive   = true
+}
+
+# ---------------------------------------------------------------------------
+# GKE Always Free Cluster & VPC
+# ---------------------------------------------------------------------------
+variable "gke_region" {
+  description = "Region for GKE VPC subnet. Note: GCP Compute Engine Always Free tier for e2-micro is available in us-central1, us-west1, or us-east1."
+  type        = string
+  default     = "us-central1"
+}
+
+variable "gke_zone" {
+  description = "Zone for GKE zonal cluster. Zonal cluster management fee is covered 100% by GCP monthly $74.40 free credit."
+  type        = string
+  default     = "us-central1-a"
+}
+
+variable "gke_machine_type" {
+  description = "Machine type for the GKE node. e2-micro is part of GCP Always Free tier."
+  type        = string
+  default     = "e2-micro"
+}
+
+variable "gke_disk_size_gb" {
+  description = "Disk size in GB for the GKE node. GCP Always Free tier covers up to 30 GB standard persistent disk."
+  type        = number
+  default     = 30
+}
+
+variable "gke_disk_type" {
+  description = "Disk type for the GKE node. Must be pd-standard for Always Free tier."
+  type        = string
+  default     = "pd-standard"
+}
+
+variable "gke_node_count" {
+  description = "Number of worker nodes in the pool. 1 node of e2-micro stays within Always Free tier limits."
+  type        = number
+  default     = 1
+}
+
+variable "gke_deletion_protection" {
+  description = "Whether deletion protection is enabled on the GKE cluster."
+  type        = bool
+  default     = false
 }

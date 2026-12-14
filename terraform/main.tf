@@ -29,6 +29,9 @@ locals {
     "cloudresourcemanager.googleapis.com",
     "serviceusage.googleapis.com",
     "sts.googleapis.com",
+    "iap.googleapis.com",
+    "compute.googleapis.com",
+    "container.googleapis.com",
   ]
 }
 
@@ -85,12 +88,32 @@ module "freellm" {
   labels                   = local.common_labels
   image                    = var.freellmapi_image
   encryption_key_secret_id = module.security.secret_resource_ids["freellmapi-encryption-key"]
+  enable_iap               = var.freellm_enable_iap
+  iap_client_id            = var.freellm_iap_client_id
+  iap_client_secret        = var.freellm_iap_client_secret
   run_invoker_members = distinct(concat(
     var.freellm_invoker_members,
     ["serviceAccount:${module.security.service_accounts.agent}"],
   ))
+  iap_accessor_members = distinct(concat(
+    var.freellm_invoker_members,
+    [
+      "serviceAccount:${module.security.service_accounts.agent}",
+      "serviceAccount:${module.security.service_accounts.dispatcher}",
+    ],
+  ))
 
   depends_on = [google_project_service.required, module.security]
+}
+
+# ---------------------------------------------------------------------------
+# Sanity check: Ensure IAP OAuth credentials are documented & set if IAP is on
+# ---------------------------------------------------------------------------
+check "iap_credentials_configured" {
+  assert {
+    condition     = !var.freellm_enable_iap || (var.freellm_iap_client_id != "" && var.freellm_iap_client_secret != "")
+    error_message = "Identity-Aware Proxy (IAP) is enabled, but freellm_iap_client_id or freellm_iap_client_secret is not set. Browser logins for external Google accounts (@gmail.com) will fail at OAuth consent. See docs/IAP_SETUP.md for the 2-minute setup guide."
+  }
 }
 
 module "agent" {
@@ -121,6 +144,15 @@ module "agent" {
   stale_running_minutes        = var.stale_running_minutes
   dispatcher_invoker_members   = var.dispatcher_invoker_members
   dispatcher_invoker_emails    = var.dispatcher_invoker_emails
+  enable_iap                   = var.freellm_enable_iap
+  iap_client_id                = var.freellm_iap_client_id
+  iap_client_secret            = var.freellm_iap_client_secret
+  iap_accessor_members         = distinct(concat(
+    var.dispatcher_invoker_members,
+    [
+      "serviceAccount:${module.security.service_accounts.scheduler}",
+    ],
+  ))
 
   depends_on = [google_project_service.required, module.freellm, module.storage]
 }
@@ -135,6 +167,23 @@ module "monitoring" {
   billing_account         = var.billing_account
   budget_alert_thresholds = var.budget_alert_thresholds
   notification_email      = ""
+
+  depends_on = [google_project_service.required]
+}
+
+module "gke" {
+  source                  = "./modules/gke"
+  project_id              = var.project_id
+  name_prefix             = var.name_prefix
+  environment             = var.environment
+  labels                  = local.common_labels
+  gke_region              = var.gke_region
+  gke_zone                = var.gke_zone
+  gke_machine_type        = var.gke_machine_type
+  gke_disk_size_gb        = var.gke_disk_size_gb
+  gke_disk_type           = var.gke_disk_type
+  gke_node_count          = var.gke_node_count
+  gke_deletion_protection = var.gke_deletion_protection
 
   depends_on = [google_project_service.required]
 }

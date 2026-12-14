@@ -13,6 +13,15 @@ resource "google_cloud_run_v2_service" "dispatcher" {
   ingress  = "INGRESS_TRAFFIC_ALL"
   labels   = local.common_labels
 
+  lifecycle {
+    ignore_changes = [
+      client,
+      client_version,
+      scaling,
+      template[0].containers[0].image,
+    ]
+  }
+
   template {
     service_account = var.dispatcher_service_account
     timeout         = "300s"
@@ -158,6 +167,68 @@ resource "google_cloud_run_v2_job" "agent" {
         }
       }
     }
+  }
+}
+
+data "google_project" "current" {
+  project_id = var.project_id
+}
+
+# IAP service agent must be able to invoke Cloud Run to forward authenticated traffic.
+resource "google_cloud_run_v2_service_iam_member" "iap_service_agent_invoker" {
+  count    = var.enable_iap ? 1 : 0
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.dispatcher.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:service-${data.google_project.current.number}@gcp-sa-iap.iam.gserviceaccount.com"
+}
+
+# Grant users and service accounts access through Identity-Aware Proxy.
+resource "google_iap_web_cloud_run_service_iam_member" "iap_accessors" {
+  for_each               = var.enable_iap ? toset(var.iap_accessor_members) : toset([])
+  project                = var.project_id
+  location               = var.region
+  cloud_run_service_name = google_cloud_run_v2_service.dispatcher.name
+  role                   = "roles/iap.httpsResourceAccessor"
+  member                 = each.value
+}
+
+# Ensure Cloud Run service has IAP enabled via gcloud.
+resource "terraform_data" "enable_iap" {
+  count = var.enable_iap ? 1 : 0
+
+  triggers_replace = [
+    google_cloud_run_v2_service.dispatcher.id,
+  ]
+
+  provisioner "local-exec" {
+    command = "gcloud run services update ${google_cloud_run_v2_service.dispatcher.name} --region=${var.region} --project=${var.project_id} --iap --quiet"
+  }
+}
+
+# Bind custom external OAuth client to IAP if provided.
+resource "terraform_data" "configure_iap_oauth" {
+  count = var.enable_iap && var.iap_client_id != "" && var.iap_client_secret != "" ? 1 : 0
+
+  triggers_replace = [
+    var.iap_client_id,
+    google_cloud_run_v2_service.dispatcher.id
+  ]
+
+  provisioner "local-exec" {
+    command = <<-EOT
+      tmpfile=$(mktemp)
+      cat <<EOF > "$tmpfile"
+access_settings:
+  oauth_settings:
+    client_id: ${var.iap_client_id}
+    client_secret: ${var.iap_client_secret}
+EOF
+      gcloud iap settings set "$tmpfile" --project=${var.project_id} --quiet
+      gcloud iap settings set "$tmpfile" --project=${var.project_id} --resource-type=cloud-run --region=${var.region} --service=${google_cloud_run_v2_service.dispatcher.name} --quiet
+      rm -f "$tmpfile"
+    EOT
   }
 }
 

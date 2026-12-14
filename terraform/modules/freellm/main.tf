@@ -36,6 +36,10 @@ resource "google_secret_manager_secret_iam_member" "encryption_key_access" {
   member    = "serviceAccount:${google_service_account.freellm.email}"
 }
 
+data "google_project" "current" {
+  project_id = var.project_id
+}
+
 # Private Cloud Run service: callers need run.invoker. The agent job and the
 # owner's Google account are the only intended callers.
 resource "google_cloud_run_v2_service_iam_member" "invokers" {
@@ -47,11 +51,77 @@ resource "google_cloud_run_v2_service_iam_member" "invokers" {
   member   = each.value
 }
 
+# IAP service agent must be able to invoke Cloud Run to forward authenticated traffic.
+resource "google_cloud_run_v2_service_iam_member" "iap_service_agent_invoker" {
+  count    = var.enable_iap ? 1 : 0
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.freellmapi.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:service-${data.google_project.current.number}@gcp-sa-iap.iam.gserviceaccount.com"
+}
+
+# Grant users and service accounts access through Identity-Aware Proxy.
+resource "google_iap_web_cloud_run_service_iam_member" "iap_accessors" {
+  for_each               = var.enable_iap ? toset(var.iap_accessor_members) : toset([])
+  project                = var.project_id
+  location               = var.region
+  cloud_run_service_name = google_cloud_run_v2_service.freellmapi.name
+  role                   = "roles/iap.httpsResourceAccessor"
+  member                 = each.value
+}
+
+# Ensure Cloud Run service has IAP enabled via gcloud.
+resource "terraform_data" "enable_iap" {
+  count = var.enable_iap ? 1 : 0
+
+  triggers_replace = [
+    google_cloud_run_v2_service.freellmapi.id,
+  ]
+
+  provisioner "local-exec" {
+    command = "gcloud run services update ${google_cloud_run_v2_service.freellmapi.name} --region=${var.region} --project=${var.project_id} --iap --quiet"
+  }
+}
+
+# Bind custom external OAuth client to IAP if provided.
+resource "terraform_data" "configure_iap_oauth" {
+  count = var.enable_iap && var.iap_client_id != "" && var.iap_client_secret != "" ? 1 : 0
+
+  triggers_replace = [
+    var.iap_client_id,
+    google_cloud_run_v2_service.freellmapi.id
+  ]
+
+  provisioner "local-exec" {
+    command = <<-EOT
+      tmpfile=$(mktemp)
+      cat <<EOF > "$tmpfile"
+access_settings:
+  oauth_settings:
+    client_id: ${var.iap_client_id}
+    client_secret: ${var.iap_client_secret}
+EOF
+      gcloud iap settings set "$tmpfile" --project=${var.project_id} --quiet
+      gcloud iap settings set "$tmpfile" --project=${var.project_id} --resource-type=cloud-run --region=${var.region} --service=${google_cloud_run_v2_service.freellmapi.name} --quiet
+      rm -f "$tmpfile"
+    EOT
+  }
+}
+
 resource "google_cloud_run_v2_service" "freellmapi" {
   name     = "${var.name_prefix}-${var.environment}-freellmapi"
   location = var.region
   ingress  = "INGRESS_TRAFFIC_ALL"
   labels   = local.common_labels
+
+  lifecycle {
+    ignore_changes = [
+      client,
+      client_version,
+      scaling,
+    ]
+  }
 
   template {
     service_account = google_service_account.freellm.email

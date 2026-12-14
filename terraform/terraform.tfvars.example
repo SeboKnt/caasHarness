@@ -14,6 +14,11 @@ freellm_invoker_members    = ["user:sebastian.alxr@gmail.com"]
 dispatcher_invoker_members = ["user:sebastian.alxr@gmail.com"]
 dispatcher_invoker_emails  = ["sebastian.alxr@gmail.com"]
 
+# External OAuth credentials for browser login via Identity-Aware Proxy (IAP).
+# Generated once per GCP project in Google Cloud Console -> APIs & Services -> Credentials.
+freellm_iap_client_id     = ""
+freellm_iap_client_secret = ""
+
 # Cost controls.
 budget_amount_usd = 0
 billing_account   = ""
@@ -28,3 +33,14 @@ opencode_models       = "freellmapi/fusion,freellmapi/auto"
 
 # Keep secrets out of Terraform state. build.sh uploads the versions.
 create_secret_versions = false
+
+# GKE Always Free Configuration
+# Note: GCP Compute Engine Always Free tier for e2-micro is available in us-central1, us-west1, or us-east1.
+# GKE provides a $74.40/mo credit that covers 1 Zonal Standard cluster management fee.
+gke_region              = "us-central1"
+gke_zone                = "us-central1-a"
+gke_machine_type        = "e2-micro"
+gke_disk_size_gb        = 30
+gke_disk_type           = "pd-standard"
+gke_node_count          = 1
+gke_deletion_protection = false

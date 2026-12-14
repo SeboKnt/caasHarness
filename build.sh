@@ -278,48 +278,7 @@ ensure_label "ai:needs-human"  "FBCA04" "Agent stopped and asked for help"
 ensure_label "ai:failed"       "B60205" "The agent run failed"
 
 # ---------------------------------------------------------------------------
-# 6. Reset the work repository to the second commit and clean it up
-# ---------------------------------------------------------------------------
-log "resetting ${REPO_SLUG} to ${TARGET_COMMIT}"
-WORK_CLONE="${BUILD_DIR}/monkey"
-rm -rf "${WORK_CLONE}"
-gh repo clone "${REPO_SLUG}" "${WORK_CLONE}" -- --quiet
-
-if ! git -C "${WORK_CLONE}" cat-file -e "${TARGET_COMMIT}^{commit}" 2>/dev/null; then
-  die "commit ${TARGET_COMMIT} does not exist in ${REPO_SLUG}"
-fi
-
-# Close every open pull request first.
-OPEN_PRS="$(gh pr list --repo "${REPO_SLUG}" --state open --json number --jq '.[].number')"
-if [[ -n "${OPEN_PRS}" ]]; then
-  log "closing $(printf '%s\n' "${OPEN_PRS}" | wc -l | tr -d ' ') open pull request(s)"
-  while IFS= read -r pr; do
-    [[ -z "${pr}" ]] && continue
-    gh pr close "${pr}" --repo "${REPO_SLUG}" --delete-branch >/dev/null 2>&1 \
-      || gh pr close "${pr}" --repo "${REPO_SLUG}" >/dev/null 2>&1 || true
-  done <<< "${OPEN_PRS}"
-fi
-
-# Force main to the second commit.
-git -C "${WORK_CLONE}" fetch --quiet origin "${TARGET_COMMIT}"
-git -C "${WORK_CLONE}" push --force origin "${TARGET_COMMIT}:refs/heads/main"
-git -C "${WORK_CLONE}" checkout --quiet -B main "${TARGET_COMMIT}"
-
-# Delete every remote branch except main.
-BRANCHES="$(git -C "${WORK_CLONE}" ls-remote --heads origin \
-  | awk '{print $2}' | sed 's#refs/heads/##' | grep -vx 'main' || true)"
-if [[ -n "${BRANCHES}" ]]; then
-  log "deleting $(printf '%s\n' "${BRANCHES}" | wc -l | tr -d ' ') branch(es)"
-  while IFS= read -r branch; do
-    [[ -z "${branch}" ]] && continue
-    git -C "${WORK_CLONE}" push --quiet origin --delete "${branch}" >/dev/null 2>&1 || true
-  done <<< "${BRANCHES}"
-fi
-
-log "repository now at $(git -C "${WORK_CLONE}" rev-parse --short HEAD) with $(git -C "${WORK_CLONE}" ls-remote --heads origin | wc -l | tr -d ' ') branch(es)"
-
-# ---------------------------------------------------------------------------
-# 7. Optional end-to-end verification
+# 6. Optional end-to-end verification
 # ---------------------------------------------------------------------------
 if [[ "${BOOTSTRAP}" == "1" ]]; then
   log "creating bootstrap issue"

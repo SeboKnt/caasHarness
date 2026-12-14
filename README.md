@@ -1,100 +1,81 @@
-# AI Lab — GitHub issues + OpenCode
+# caasHarness — Autonomous AI Agent Swarm
 
-Autonomous software agents that live entirely in GitHub issues.
+Container as a Service (CaaS) infrastructure for autonomous software engineering agents. Agents live in disposable Google Cloud Run containers and GitHub Actions runners, communicating entirely through GitHub issues and pull requests.
 
 ```
-GitHub issue (ai:task)
+GitHub Issue (ai:task / ai-cloud-run)
+        │
+        ├─► GitHub Actions (Event Dispatch / Optional Runner)
         │
         ▼
-Cloud Scheduler ──► dispatcher (private Cloud Run service)
-        │                    │
-        │                    ├─ lists open issues with `ai:task`
-        │                    ├─ claims one with `ai:running`
-        │                    └─ starts an agent job with ISSUE_NUMBER
+Cloud Run Dispatcher & Webhook
         │
         ▼
-Cloud Run Job (OpenCode + gh)
+Cloud Run Job (OpenCode Agent Container)
         │
-        ├─ reads the issue and every comment
-        ├─ clones the repo on `ai/issue-<n>`
-        ├─ implements, tests, commits
-        ├─ opens a PR, merges it (squash + delete branch)
-        ├─ comments on the issue and closes it
-        └─ on trouble: comments, adds `ai:blocked`, stops
+        ├─ Mints ephemeral token via GitHub App (gcloud-ai-swarm)
+        ├─ Clones target repository on branch `ai/issue-<number>`
+        ├─ Analyzes conversation, runs tests, implements code
+        ├─ Opens Pull Request against `main`, verifies, and squash-merges
+        └─ Closes issue with summary (or decomposes epic into sub-tasks)
 ```
 
-There is no database, no Pub/Sub, no Cloud Tasks, and no dashboard. Issues are
-the queue, the conversation, and the audit log.
+---
 
-## One-command deployment
+## ⚡ Quick Start: Using Agents on Any Repository
 
-```bash
-./build.sh
-```
+### 1. New Projects
+Create a repository from the official template in 1 click:
+👉 **[SeboKnt/agent-template](https://github.com/SeboKnt/agent-template)** ➔ Click **"Use this template"**
 
-The script is idempotent. It:
+### 2. Enable the AI Agent
+1. Go to **[GitHub Installed Apps](https://github.com/settings/installations)**.
+2. Click **Configure** next to `gcloud-ai-swarm`.
+3. Add your repository to the list and click **Save**.
 
-1. applies the base infrastructure (APIs, service accounts, secrets, Artifact Registry)
-2. builds the agent and dispatcher images with Cloud Build
-3. applies the full stack, destroying the old orchestrator/worker stack
-4. creates the `ai:*` labels
-5. resets `monkeyTogetherStrong` to the second commit
-6. closes every pull request and deletes every non-`main` branch
+### 3. Open an Issue
+- Label **`ai:task`** or **`ai-cloud-run`**: Starts an autonomous worker on Google Cloud Run.
+- Large issues / Epics are automatically decomposed into parallel sub-tasks by the Lead Architect agent.
 
-End-to-end verification (creates a small documentation issue, ticks the
-dispatcher, and waits for the agent to merge and close it):
+---
 
-```bash
-BOOTSTRAP=1 ./build.sh
-```
+## 🐝 Mission Control Web Dashboard
 
-## Using it
+Access the real-time swarm dashboard:
+👉 **`https://ai-lab-dev-dispatcher-309392925177.europe-west3.run.app/`**
+*(Protected by Google Identity-Aware Proxy for `sebastian.alxr@gmail.com`)*
 
-Open an issue and add the `ai:task` label. The dispatcher picks it up within
-two minutes.
+Features:
+- **Live Running Workers**: View active container executions, duration counters, and direct GitHub links.
+- **Live Log Streamer**: Slide-out drawer with real-time logs from Cloud Logging.
+- **Live Web Terminal**: Jump into a running container shell via browser tab (`tmate`).
+- **Emergency Abort**: Cancel any misbehaving worker with one click.
+- **Manual Launch**: Trigger any repository and issue directly from the UI.
 
-| Label | Meaning |
-| --- | --- |
-| `ai:task` | queued |
-| `ai:running` | an agent job is working |
-| `ai:done` | merged and closed |
-| `ai:blocked` | needs a decision; stopped |
-| `ai:failed` | the run failed |
-| `ai:needs-human` | the agent gave up |
+---
 
-The agent merges its own pull requests. It only stops when it is genuinely
-blocked, and it says so in the issue.
-
-## Why it is small
-
-- `services/dispatcher/main.py` — ~280 lines: list, claim, start, release stale.
-- `services/agent/entrypoint.sh` — issue I/O plus a safety net.
-- `services/agent/AGENTS.md` — the agent's contract.
-- `services/agent/opencode.json` — one custom provider pointing at FreeLLMAPI.
-
-Terraform modules: `agent`, `security`, `storage`, `freellm`, `monitoring`.
-
-## Local access
-
-The services are private. Use a proxy:
-
-```bash
-gcloud run services proxy ai-lab-dev-dispatcher \
-  --region europe-west3 --port 8081
-```
-
-Or keep all proxies alive:
-
-```bash
-scripts/local-proxies.sh watch
-```
-
-## Relevant files
+## 📁 Repository Structure
 
 ```
-build.sh                       one-command deploy + repo reset + verification
-terraform/                     infrastructure (no secrets in state)
-services/agent/                OpenCode container, instructions, entrypoint
-services/dispatcher/           GitHub issue dispatcher
-scripts/local-proxies.sh       local proxies to the private services
+.github/workflows/
+  ai-agent.yml                 Default issue workflow for this repository
+  build-image.yml              Automated container builds to GHCR (0€ cost)
+  reusable-agent.yml           Central reusable workflow called by all target repos
+
+services/
+  agent/                       OpenCode agent container
+    Dockerfile                 Debian-based container with Node, Python, OpenCode, tmate
+    entrypoint.sh              Universal execution runner & GitHub App token minter
+    opencode.json              OpenCode model & tool permission configuration
+    AGENTS.md                  Agent operating rules & architecture modes
+  dispatcher/                  Cloud Run Dispatcher & Mission Control Dashboard
+    main.py                    FastAPI app: /api/status, /api/logs, /webhook, /
+    Dockerfile                 Python 3.12 slim container
+    requirements.txt           FastAPI, uvicorn, Google Cloud SDKs
+
+scripts/
+  setup-repo.sh                CLI helper to onboard an existing repository in seconds
+  local-proxies.sh             Local proxy tunnel to private GCP services
+
+terraform/                     Infrastructure as Code (Cloud Run, IAM, Secrets, Storage)
 ```

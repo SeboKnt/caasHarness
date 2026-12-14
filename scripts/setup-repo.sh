@@ -86,7 +86,9 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       contains(github.event.issue.labels.*.name, 'ai:task') ||
-      contains(github.event.issue.labels.*.name, 'ai-github-runner')
+      contains(github.event.issue.labels.*.name, 'ai-github-runner') ||
+      contains(github.event.issue.labels.*.name, 'ai-cloud-run') ||
+      contains(github.event.issue.labels.*.name, 'ai:cloud-run')
     uses: SeboKnt/caasHarness/.github/workflows/reusable-agent.yml@main
     secrets: inherit
     with:
