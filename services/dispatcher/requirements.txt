@@ -4,3 +4,4 @@ google-auth==2.37.0
 google-cloud-run==0.10.17
 google-cloud-logging==3.11.4
 websockets==14.1
+httpx==0.28.1

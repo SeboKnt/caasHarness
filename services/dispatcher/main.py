@@ -12,9 +12,11 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+import httpx
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 from google.auth import exceptions as google_auth_exceptions
+from google.auth.transport import requests as google_auth_requests
 from google.cloud import logging_v2
 from google.cloud import run_v2
 from google.oauth2 import id_token as google_id_token
@@ -22,6 +24,19 @@ from google.oauth2 import id_token as google_id_token
 app = FastAPI(title="AI Lab Mission Control", version="2.0.0")
 
 DASHBOARD_PIN = os.getenv("DASHBOARD_PIN", "monkey2026")
+GOOGLE_CLIENT_ID = os.getenv(
+    "GOOGLE_CLIENT_ID",
+    "309392925177-mqn08n6algrkbk2pl59pc36c5clliq3n.apps.googleusercontent.com",
+)
+FREELMAPI_HOST = os.getenv(
+    "FREELMAPI_HOST", "ai-lab-dev-freellmapi-3dcg2g2qwq-ey.a.run.app"
+)
+ALLOWED_USER_EMAILS = {
+    item.strip().lower()
+    for item in os.getenv("ALLOWED_INVOKER_EMAILS", "sebastian.alxr@gmail.com").split(",")
+    if item.strip()
+}
+ALLOWED_USER_EMAILS.add("sebastian.alxr@gmail.com")
 
 GITHUB_REPO = os.getenv("GITHUB_REPO", "")
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
@@ -302,6 +317,98 @@ def health() -> dict:
     return {"status": "ok", "repo": GITHUB_REPO, "job": AGENT_JOB_NAME}
 
 
+def get_freellm_token() -> str:
+    try:
+        req = urllib.request.Request(
+            f"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=https://{FREELMAPI_HOST}&format=full",
+            headers={"Metadata-Flavor": "Google"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.read().decode().strip()
+    except Exception:
+        return ""
+
+
+@app.post("/api/auth/google")
+async def api_auth_google(request: Request) -> JSONResponse:
+    try:
+        data = await request.json()
+        credential = data.get("credential", "")
+        if not credential:
+            raise HTTPException(status_code=400, detail="Missing credential")
+
+        info = google_id_token.verify_oauth2_token(
+            credential,
+            google_auth_requests.Request(),
+            GOOGLE_CLIENT_ID,
+        )
+        email = (info.get("email") or "").strip().lower()
+        if email not in ALLOWED_USER_EMAILS:
+            raise HTTPException(
+                status_code=403, detail=f"E-Mail {email} ist nicht autorisiert."
+            )
+
+        resp = JSONResponse({"status": "ok", "email": email})
+        resp.set_cookie(
+            "swarm_session",
+            DASHBOARD_PIN,
+            max_age=86400 * 30,
+            httponly=True,
+            samesite="lax",
+        )
+        return resp
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=401, detail=f"Google Login fehlgeschlagen: {exc}"
+        )
+
+
+@app.api_route(
+    "/freellm/{path:path}",
+    methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
+)
+async def freellm_proxy(request: Request, path: str = ""):
+    if not check_dashboard_auth(request):
+        return HTMLResponse(
+            "<script>window.location.href='/?need_auth=1';</script>", status_code=401
+        )
+
+    token = get_freellm_token()
+    target_url = f"https://{FREELMAPI_HOST}/{path}"
+    if request.url.query:
+        target_url += f"?{request.url.query}"
+
+    headers = dict(request.headers)
+    headers.pop("host", None)
+    if token:
+        headers["X-Serverless-Authorization"] = f"Bearer {token}"
+
+    body = await request.body()
+    client = httpx.AsyncClient(timeout=60.0, follow_redirects=True)
+    try:
+        resp = await client.request(
+            method=request.method,
+            url=target_url,
+            headers=headers,
+            content=body,
+        )
+        exclude = {"content-encoding", "transfer-encoding", "content-length"}
+        proxy_headers = {
+            k: v for k, v in resp.headers.items() if k.lower() not in exclude
+        }
+        return Response(
+            content=resp.content,
+            status_code=resp.status_code,
+            headers=proxy_headers,
+        )
+    except Exception as exc:
+        return Response(content=f"FreeLLMAPI Proxy Error: {exc}", status_code=502)
+    finally:
+        await client.aclose()
+
+
 @app.post("/api/login")
 async def api_login(request: Request) -> JSONResponse:
     try:
@@ -503,6 +610,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
 
       <div class="flex items-center gap-3">
+        <a href="/freellm/" target="_blank" class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-lg border border-slate-700 transition flex items-center gap-1.5 cursor-pointer">
+          <span>🤖</span> FreeLLMAPI Web UI ↗
+        </a>
         <button onclick="openLaunchModal()" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg shadow-sm shadow-emerald-500/20 transition flex items-center gap-1.5 cursor-pointer">
           <span>⚡</span> Worker Starten (Shell)
         </button>
@@ -1083,6 +1193,7 @@ LOGIN_HTML = """<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>🔒 AI Swarm Mission Control - Login</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex items-center justify-center p-4">
   <div class="max-w-sm w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl space-y-6 text-center">
@@ -1091,20 +1202,59 @@ LOGIN_HTML = """<!DOCTYPE html>
       <h1 class="text-xl font-bold text-white tracking-tight">AI Swarm Mission Control</h1>
       <p class="text-xs text-slate-400 mt-1">Geschützter Zugriff auf Cloud Run Cluster</p>
     </div>
+
+    <!-- Google Sign-In -->
+    <div id="g_id_onload"
+         data-client_id="309392925177-mqn08n6algrkbk2pl59pc36c5clliq3n.apps.googleusercontent.com"
+         data-callback="handleGoogleLogin"
+         data-auto_prompt="false">
+    </div>
+    <div class="flex justify-center">
+      <div class="g_id_signin" data-type="standard" data-theme="filled_black" data-size="large" data-shape="rectangular" data-logo_alignment="left" data-width="280"></div>
+    </div>
+
+    <div class="relative flex py-1 items-center">
+      <div class="flex-grow border-t border-slate-800"></div>
+      <span class="flex-shrink mx-3 text-xs text-slate-500 font-mono">ODER MIT PIN</span>
+      <div class="flex-grow border-t border-slate-800"></div>
+    </div>
+
     <form onsubmit="handleLogin(event)" class="space-y-4">
       <div>
         <input type="password" id="pin-input" placeholder="PIN eingeben..." required autofocus
           class="w-full text-center bg-slate-950 border border-slate-700 focus:border-blue-500 rounded-xl px-4 py-3 text-lg font-mono text-white tracking-widest focus:outline-none transition">
       </div>
-      <div id="error-msg" class="text-xs text-rose-400 hidden">Falscher PIN. Bitte erneut versuchen.</div>
+      <div id="error-msg" class="text-xs text-rose-400 hidden">Falscher PIN oder Zugriff verweigert.</div>
       <button type="submit" id="login-btn"
-        class="w-full bg-blue-600 hover:bg-blue-500 text-white font-semibold py-3 rounded-xl transition shadow-lg shadow-blue-500/20 text-sm">
+        class="w-full bg-blue-600 hover:bg-blue-500 text-white font-semibold py-3 rounded-xl transition shadow-lg shadow-blue-500/20 text-sm cursor-pointer">
         Dashboard Entsperren
       </button>
     </form>
     <p class="text-xs text-slate-500 font-mono">Tipp: Bookmarke mit ?key=&lt;PIN&gt;</p>
   </div>
   <script>
+    async function handleGoogleLogin(response) {
+      const err = document.getElementById('error-msg');
+      err.classList.add('hidden');
+      try {
+        const res = await fetch('/api/auth/google', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ credential: response.credential })
+        });
+        if (res.ok) {
+          window.location.reload();
+        } else {
+          const d = await res.json();
+          err.textContent = d.detail || 'Google Login verweigert';
+          err.classList.remove('hidden');
+        }
+      } catch (e) {
+        err.textContent = 'Verbindungsfehler bei Google Login';
+        err.classList.remove('hidden');
+      }
+    }
+
     async function handleLogin(e) {
       e.preventDefault();
       const pin = document.getElementById('pin-input').value.trim();
@@ -1122,11 +1272,13 @@ LOGIN_HTML = """<!DOCTYPE html>
         if (res.ok) {
           window.location.reload();
         } else {
+          err.textContent = 'Falscher PIN. Bitte erneut versuchen.';
           err.classList.remove('hidden');
           btn.disabled = false;
           btn.textContent = 'Dashboard Entsperren';
         }
       } catch (e) {
+        err.textContent = 'Verbindungsfehler beim Login';
         err.classList.remove('hidden');
         btn.disabled = false;
         btn.textContent = 'Dashboard Entsperren';
