@@ -27,6 +27,8 @@ jobs:
        !contains(github.event.issue.labels.*.name, 'ai-cloud-run') &&
        !contains(github.event.issue.labels.*.name, 'ai:cloud-run'))
     runs-on: ubuntu-latest
+    env:
+      HAS_GCP_KEY: ${{ secrets.GCP_SA_KEY != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -44,13 +46,13 @@ jobs:
           opencode --version
 
       - name: Authenticate to Google Cloud (Optional for FreeLLMAPI)
-        if: "${{ secrets.GCP_SA_KEY != '' }}"
+        if: env.HAS_GCP_KEY == 'true'
         uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
 
       - name: Set up Cloud SDK (Optional for FreeLLMAPI)
-        if: "${{ secrets.GCP_SA_KEY != '' }}"
+        if: env.HAS_GCP_KEY == 'true'
         uses: google-github-actions/setup-gcloud@v2
 
       - name: Run Agent
