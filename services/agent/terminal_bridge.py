@@ -45,6 +45,26 @@ async def run_terminal() -> None:
     shell_env["TERM"] = "xterm-256color"
     shell_env["PS1"] = r"\u@swarm:\w\$ "
 
+    # Ensure Google ID token for FreeLLMAPI is present
+    if not shell_env.get("GOOGLE_ID_TOKEN"):
+        freellm_url = shell_env.get(
+            "FREELMAPI_BASE_URL", "https://ai-lab-dev-freellmapi-3dcg2g2qwq-ey.a.run.app/v1"
+        )
+        audience = shell_env.get("IAP_CLIENT_ID") or freellm_url.replace("/v1", "")
+        try:
+            import urllib.request
+            req = urllib.request.Request(
+                f"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience={audience}&format=full",
+                headers={"Metadata-Flavor": "Google"},
+            )
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                token = resp.read().decode().strip()
+                if token:
+                    shell_env["GOOGLE_ID_TOKEN"] = token
+                    os.environ["GOOGLE_ID_TOKEN"] = token
+        except Exception:
+            pass
+
     pid = os.fork()
     if pid == 0:
         os.close(master_fd)

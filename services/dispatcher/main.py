@@ -581,7 +581,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div id="log-drawer" class="fixed inset-0 z-50 hidden">
     <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeDrawer()"></div>
     <div class="absolute inset-y-0 right-0 max-w-full flex pl-4 sm:pl-10">
-      <div id="drawer-panel" class="w-screen max-w-5xl lg:max-w-6xl xl:max-w-[85vw] bg-slate-900 border-l border-slate-800 flex flex-col shadow-2xl relative z-10 transition-all duration-300">
+      <div id="drawer-panel" class="w-screen max-w-[95vw] bg-slate-900 border-l border-slate-800 flex flex-col shadow-2xl relative z-10 transition-all duration-300">
         <!-- Drawer Header -->
         <div class="p-5 border-b border-slate-800 flex justify-between items-center bg-slate-900/80">
           <div>
@@ -829,6 +829,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       }
     }
 
+    function fitTerminal() {
+      if (!currentFitAddon || !currentXterm) return;
+      try {
+        currentFitAddon.fit();
+        if (currentXtermWs && currentXtermWs.readyState === WebSocket.OPEN) {
+          currentXtermWs.send(JSON.stringify({ resize: [currentXterm.cols, currentXterm.rows] }));
+        }
+      } catch (e) {}
+    }
+
     function initXterm(executionName) {
       if (currentXtermWs) {
         currentXtermWs.close();
@@ -846,12 +856,22 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           selectionBackground: '#334155'
         },
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-        fontSize: 13
+        fontSize: 14,
+        lineHeight: 1.25
       });
       currentFitAddon = new FitAddon.FitAddon();
       currentXterm.loadAddon(currentFitAddon);
       currentXterm.open(termDiv);
-      setTimeout(() => currentFitAddon.fit(), 60);
+
+      // Multiple fits to account for drawer slide-in animation
+      setTimeout(fitTerminal, 60);
+      setTimeout(fitTerminal, 200);
+      setTimeout(fitTerminal, 400);
+
+      if (window.ResizeObserver) {
+        new ResizeObserver(() => fitTerminal()).observe(termDiv);
+      }
+      window.addEventListener('resize', fitTerminal);
 
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${protocol}//${window.location.host}/ws/client/${executionName}?key=monkey2026`;
@@ -861,7 +881,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         currentXtermWs = new WebSocket(wsUrl);
         currentXtermWs.onopen = () => {
           currentXterm.writeln('\\x1b[32m✔ Connected! Terminal attached to container PTY.\\x1b[0m\\r\\n');
-          currentXtermWs.send(JSON.stringify({ resize: [currentXterm.cols, currentXterm.rows] }));
+          fitTerminal();
         };
         currentXtermWs.onmessage = (e) => {
           currentXterm.write(e.data);
@@ -888,20 +908,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       isDrawerExpanded = !isDrawerExpanded;
       const panel = document.getElementById('drawer-panel');
       if (isDrawerExpanded) {
-        panel.classList.remove('max-w-5xl', 'lg:max-w-6xl', 'xl:max-w-[85vw]');
+        panel.classList.remove('max-w-[95vw]');
         panel.classList.add('max-w-full');
       } else {
         panel.classList.remove('max-w-full');
-        panel.classList.add('max-w-5xl', 'lg:max-w-6xl', 'xl:max-w-[85vw]');
+        panel.classList.add('max-w-[95vw]');
       }
-      setTimeout(() => {
-        if (currentFitAddon) {
-          currentFitAddon.fit();
-          if (currentXtermWs && currentXtermWs.readyState === WebSocket.OPEN && currentXterm) {
-            currentXtermWs.send(JSON.stringify({ resize: [currentXterm.cols, currentXterm.rows] }));
-          }
-        }
-      }, 150);
+      setTimeout(fitTerminal, 150);
     }
 
     async function openDrawer(executionName, repo, issue, isRunning, logUrl, initialTab = 'logs') {

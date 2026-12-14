@@ -92,6 +92,59 @@ export GH_TOKEN="${GITHUB_TOKEN:-}"
 export PYTHONUNBUFFERED=1
 export GIT_TERMINAL_PROMPT=0
 
+# -----------------------------------------------------------------------------
+# Cloud Run IAM / IAP Token for FreeLLMAPI if running inside GCP or with gcloud
+# MUST run before starting terminal_bridge so child processes inherit the token!
+# -----------------------------------------------------------------------------
+if [[ -z "${GOOGLE_ID_TOKEN:-}" && -n "${FREELMAPI_BASE_URL:-}" && "$FREELMAPI_BASE_URL" == https://* ]]; then
+  AUDIENCE="${IAP_CLIENT_ID:-${FREELMAPI_BASE_URL%/v1}}"
+  TOKEN="$(curl -fsS -H 'Metadata-Flavor: Google' \
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${AUDIENCE}&format=full" \
+    2>/tmp/token-err.log || true)"
+  if [[ -z "$TOKEN" ]] && command -v gcloud >/dev/null 2>&1; then
+    TOKEN="$(gcloud auth print-identity-token --audiences="${AUDIENCE}" 2>/dev/null || true)"
+  fi
+  if [[ -n "$TOKEN" ]]; then
+    export GOOGLE_ID_TOKEN="$TOKEN"
+    log "Obtained Google ID token for FreeLLMAPI (${#TOKEN} chars, audience: ${AUDIENCE})."
+  else
+    log "Warning: Could not obtain Google ID token for ${AUDIENCE}."
+    if [[ -s /tmp/token-err.log ]]; then
+      log "Token error: $(cat /tmp/token-err.log)"
+    fi
+  fi
+fi
+
+# Export to shell profile so all interactive bash sessions have access
+cat <<'EOF' > /tmp/profile_env.sh
+if [[ -n "${FREELMAPI_BASE_URL:-}" ]]; then
+  export FREELMAPI_BASE_URL="${FREELMAPI_BASE_URL}"
+fi
+if [[ -n "${FREELLMAPI_API_KEY:-}" ]]; then
+  export FREELLMAPI_API_KEY="${FREELLMAPI_API_KEY}"
+fi
+if [[ -n "${GOOGLE_ID_TOKEN:-}" ]]; then
+  export GOOGLE_ID_TOKEN="${GOOGLE_ID_TOKEN}"
+fi
+# Helper to refresh Google ID token before running opencode
+refresh_google_id_token() {
+  local aud="${IAP_CLIENT_ID:-${FREELMAPI_BASE_URL%/v1}}"
+  if [[ -n "$aud" ]]; then
+    local t
+    t="$(curl -fsS -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${aud}&format=full" 2>/dev/null || true)"
+    if [[ -n "$t" ]]; then
+      export GOOGLE_ID_TOKEN="$t"
+    fi
+  fi
+}
+opencode() {
+  refresh_google_id_token
+  command opencode "$@"
+}
+EOF
+cat /tmp/profile_env.sh >> "$HOME/.bashrc" 2>/dev/null || true
+sudo cp /tmp/profile_env.sh /etc/profile.d/00-freellm.sh 2>/dev/null || true
+
 REPO_DIR="${REPO_DIR:-$(pwd)}"
 BRANCH="ai/issue-${ISSUE_NUMBER:-standby}"
 MODELS="${OPENCODE_MODELS:-freellmapi/fusion}"
@@ -174,29 +227,15 @@ if [[ ! -f "$CONFIG_DIR/AGENTS.md" && -f "${SCRIPT_DIR}/AGENTS.md" ]]; then
   cp "${SCRIPT_DIR}/AGENTS.md" "$CONFIG_DIR/AGENTS.md"
 fi
 
-# -----------------------------------------------------------------------------
-# Cloud Run IAM / IAP Token for FreeLLMAPI if running inside GCP or with gcloud
-# -----------------------------------------------------------------------------
-if [[ -z "${GOOGLE_ID_TOKEN:-}" && -n "${FREELMAPI_BASE_URL:-}" && "$FREELMAPI_BASE_URL" == https://* ]]; then
-  AUDIENCE="${IAP_CLIENT_ID:-${FREELMAPI_BASE_URL%/v1}}"
-  TOKEN="$(curl -fsS -H 'Metadata-Flavor: Google' \
-    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${AUDIENCE}&format=full" \
-    2>/tmp/token-err.log || true)"
-  if [[ -z "$TOKEN" ]] && command -v gcloud >/dev/null 2>&1; then
-    TOKEN="$(gcloud auth print-identity-token --audiences="${AUDIENCE}" 2>/dev/null || true)"
-  fi
-  if [[ -n "$TOKEN" ]]; then
-    export GOOGLE_ID_TOKEN="$TOKEN"
-    log "Obtained Google ID token for FreeLLMAPI (${#TOKEN} chars, audience: ${AUDIENCE})."
-  else
-    log "Warning: Could not obtain Google ID token for ${AUDIENCE}."
-    if [[ -s /tmp/token-err.log ]]; then
-      log "Token error: $(cat /tmp/token-err.log)"
-    fi
-  fi
-fi
-
 # Sanity check FreeLLMAPI connectivity
+if [[ -n "${FREELMAPI_BASE_URL:-}" ]]; then
+  HEALTH_URL="${FREELMAPI_BASE_URL%/v1}/health"
+  HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+    -H "Proxy-Authorization: Bearer ${GOOGLE_ID_TOKEN:-}" \
+    -H "X-Serverless-Authorization: Bearer ${GOOGLE_ID_TOKEN:-}" \
+    "$HEALTH_URL" 2>/dev/null || echo "000")
+  log "FreeLLMAPI probe (${HEALTH_URL}): HTTP ${HTTP_CODE}"
+fi
 if [[ -n "${FREELMAPI_BASE_URL:-}" ]]; then
   HEALTH_URL="${FREELMAPI_BASE_URL%/v1}/health"
   HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
