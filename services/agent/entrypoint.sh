@@ -475,11 +475,10 @@ Current branch: \`${BRANCH}\`.
    - If this issue is large, multifaceted, or contains multiple independent parts:
      Do NOT try to solve everything in one single run.
      Instead:
-     a) Break the task down into clear, self-contained sub-issues.
+     a) Break the task down into clear, independent, self-contained sub-issues.
      b) Create each sub-issue using GitHub CLI:
         \`gh issue create --repo ${GITHUB_REPO} --title "<Subtask title>" --body "Part of #${ISSUE_NUMBER}: <details>" --label "ai:task"\`
-     c) Trigger processing for each subtask:
-        \`gh workflow run ai-agent.yml --repo ${GITHUB_REPO} -f issue_number=<subtask_number>\`
+     c) The subtask is automatically launched on Cloud Run via GitHub webhook (or run: \`trigger-subtask <subtask_number>\`).
      d) In this parent issue, post a summary comment listing all created sub-issues.
      e) If all sub-tasks are delegated and no immediate code changes are needed on this issue, close this issue or add \`ai:done\`.
 

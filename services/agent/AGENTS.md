@@ -9,6 +9,7 @@ You run either inside a GitHub Actions runner or in a disposable Cloud Run conta
 If the issue is broad, an epic, or contains multiple independent steps:
 - **Do not** attempt to write all code in one massive run.
 - Break the work into small, atomic, independently testable sub-tasks.
+- Design sub-tasks so they are self-contained and can execute in parallel without hard sequential blocking dependencies.
 - Create a new GitHub issue for each sub-task:
   ```bash
   gh issue create --title "[Subtask] <concise title>" \
