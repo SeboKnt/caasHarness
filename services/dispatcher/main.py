@@ -645,7 +645,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
 
       <div class="flex items-center gap-3">
-        <a href="/freellm/" target="_blank" class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-lg border border-slate-700 transition flex items-center gap-1.5 cursor-pointer">
+        <a href="https://ai-lab-dev-freellmapi-3dcg2g2qwq-ey.a.run.app" target="_blank" class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-lg border border-slate-700 transition flex items-center gap-1.5 cursor-pointer">
           <span>🤖</span> FreeLLMAPI Web UI ↗
         </a>
         <button onclick="openLaunchModal()" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg shadow-sm shadow-emerald-500/20 transition flex items-center gap-1.5 cursor-pointer">
