@@ -75,6 +75,10 @@ resource "google_cloud_run_v2_service" "dispatcher" {
         value = tostring(var.stale_running_minutes)
       }
       env {
+        name  = "AUTO_DISPATCH_ALL_ISSUES"
+        value = "true"
+      }
+      env {
         name = "GITHUB_TOKEN"
         value_source {
           secret_key_ref {
@@ -158,6 +162,19 @@ resource "google_cloud_run_v2_job" "agent" {
           value_source {
             secret_key_ref {
               secret  = var.freellmapi_api_key_secret_id
+              version = "latest"
+            }
+          }
+        }
+        env {
+          name  = "GITHUB_APP_ID"
+          value = "6211144"
+        }
+        env {
+          name = "GITHUB_APP_PRIVATE_KEY"
+          value_source {
+            secret_key_ref {
+              secret  = "ai-lab-github-app-private-key"
               version = "latest"
             }
           }
