@@ -55,6 +55,16 @@ STALE_RUNNING_MINUTES = int(os.getenv("STALE_RUNNING_MINUTES", "90"))
 TASK_LABEL = os.getenv("TASK_LABEL", "ai:task")
 RUNNING_LABEL = os.getenv("RUNNING_LABEL", "ai:running")
 DONE_LABEL = os.getenv("DONE_LABEL", "ai:done")
+AUTO_DISPATCH_ALL_ISSUES = os.getenv("AUTO_DISPATCH_ALL_ISSUES", "false").lower() == "true"
+ALLOWED_TASK_LABELS = {
+    TASK_LABEL,
+    "ai:task",
+    "ai-task",
+    "ai:cloud-run",
+    "ai-cloud-run",
+    "ai",
+    "agent",
+}
 BLOCK_LABELS = {
     "ai:blocked",
     "ai:needs-human",
@@ -525,7 +535,8 @@ async def api_launch(request: Request) -> JSONResponse:
 async def github_webhook(request: Request) -> dict:
     try:
         payload = await request.json()
-    except Exception:
+    except Exception as exc:
+        print(f"[webhook] Invalid JSON received: {exc}", flush=True)
         return {"status": "error", "message": "invalid json"}
 
     action = payload.get("action")
@@ -533,23 +544,47 @@ async def github_webhook(request: Request) -> dict:
     repository = payload.get("repository")
 
     if not (issue and repository):
+        print(f"[webhook] Ignored payload without issue or repo (action={action})", flush=True)
         return {"status": "ignored", "reason": "no issue or repo"}
 
+    repo_name = repository.get("full_name", "")
+    issue_number = issue.get("number")
+    state = issue.get("state", "open")
+    labels = {l["name"] for l in issue.get("labels", [])}
+
+    print(
+        f"[webhook] Incoming event: action={action} repo={repo_name} issue=#{issue_number} state={state} labels={labels}",
+        flush=True,
+    )
+
+    if state == "closed":
+        print(f"[webhook] Ignored: #{issue_number} is closed", flush=True)
+        return {"status": "ignored", "reason": "issue is closed"}
+
     if action not in {"opened", "labeled"}:
+        print(f"[webhook] Ignored unhandled action: {action}", flush=True)
         return {"status": "ignored", "action": action}
 
-    labels = {l["name"] for l in issue.get("labels", [])}
-    if not (labels & {"ai:task", "ai-cloud-run", "ai:cloud-run"}):
-        return {"status": "ignored", "reason": "no matching ai label"}
+    # Do not re-trigger if already in progress or blocked/done
+    if labels & {RUNNING_LABEL, DONE_LABEL, "ai:blocked", "ai:failed"}:
+        print(f"[webhook] Ignored: #{issue_number} already has active/final label ({labels})", flush=True)
+        return {"status": "ignored", "reason": "issue already running, blocked or done"}
 
-    repo_name = repository["full_name"]
-    issue_number = issue["number"]
+    has_matching_label = bool(labels & ALLOWED_TASK_LABELS)
+    if not (AUTO_DISPATCH_ALL_ISSUES or has_matching_label):
+        print(
+            f"[webhook] Ignored: #{issue_number} missing task label (current: {labels}, allowed: {ALLOWED_TASK_LABELS})",
+            flush=True,
+        )
+        return {"status": "ignored", "reason": "no matching ai label"}
 
     try:
         client = cloud_run_client()
         start_job(client, issue_number, repo_name)
+        print(f"[webhook] Successfully started Cloud Run Job for {repo_name}#{issue_number}", flush=True)
         return {"status": "ok", "started": True, "repo": repo_name, "issue": issue_number}
     except Exception as exc:
+        print(f"[webhook] Failed to start job for {repo_name}#{issue_number}: {exc}", flush=True)
         return {"status": "error", "detail": str(exc)}
 
 
