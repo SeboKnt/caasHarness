@@ -63,18 +63,6 @@ resource "google_cloud_run_v2_service" "dispatcher" {
         value = join(",", var.dispatcher_invoker_emails)
       }
       env {
-        name  = "MAX_STARTED_PER_TICK"
-        value = tostring(var.max_started_per_tick)
-      }
-      env {
-        name  = "MAX_CONCURRENT"
-        value = tostring(var.max_concurrent_jobs)
-      }
-      env {
-        name  = "STALE_RUNNING_MINUTES"
-        value = tostring(var.stale_running_minutes)
-      }
-      env {
         name  = "AUTO_DISPATCH_ALL_ISSUES"
         value = "true"
       }

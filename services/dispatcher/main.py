@@ -43,15 +43,6 @@ GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID", "project-ecf5ff03-f941-4f63-a23")
 GCP_REGION = os.getenv("GCP_REGION", "europe-west3")
 AGENT_JOB_NAME = os.getenv("AGENT_JOB_NAME", "ai-lab-dev-agent")
-SCHEDULER_SA_EMAIL = os.getenv("SCHEDULER_SA_EMAIL", "")
-ALLOWED_INVOKER_EMAILS = {
-    item.strip().lower()
-    for item in os.getenv("ALLOWED_INVOKER_EMAILS", "").split(",")
-    if item.strip()
-}
-MAX_STARTED_PER_TICK = int(os.getenv("MAX_STARTED_PER_TICK", "2"))
-MAX_CONCURRENT = int(os.getenv("MAX_CONCURRENT", "5"))
-STALE_RUNNING_MINUTES = int(os.getenv("STALE_RUNNING_MINUTES", "90"))
 TASK_LABEL = os.getenv("TASK_LABEL", "ai:task")
 RUNNING_LABEL = os.getenv("RUNNING_LABEL", "ai:running")
 DONE_LABEL = os.getenv("DONE_LABEL", "ai:done")
@@ -71,11 +62,6 @@ BLOCK_LABELS = {
     "ai:failed",
     DONE_LABEL,
 }
-DRY_RUN = os.getenv("DRY_RUN", "false").lower() == "true"
-
-TICK_LOCK = threading.Lock()
-GITHUB_API = "https://api.github.com"
-USER_AGENT = "ai-lab-dispatcher/2.0"
 
 
 # ---------------------------------------------------------------------------
