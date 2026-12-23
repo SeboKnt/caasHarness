@@ -145,6 +145,11 @@ resource "google_cloud_run_v2_service" "freellmapi" {
       }
 
       env {
+        name  = "PROXY_RATE_LIMIT_RPM"
+        value = "0"
+      }
+
+      env {
         name = "ENCRYPTION_KEY"
         value_source {
           secret_key_ref {

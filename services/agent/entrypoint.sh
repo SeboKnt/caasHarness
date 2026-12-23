@@ -147,7 +147,7 @@ sudo cp /tmp/profile_env.sh /etc/profile.d/00-freellm.sh 2>/dev/null || true
 
 REPO_DIR="${REPO_DIR:-$(pwd)}"
 BRANCH="ai/issue-${ISSUE_NUMBER:-standby}"
-MODELS="${OPENCODE_MODELS:-freellmapi/fusion}"
+MODELS="${OPENCODE_MODELS:-freellmapi/auto}"
 TEST_COMMAND="${TEST_COMMAND:-}"
 RESULT_FILE="/tmp/opencode-result.jsonl"
 LOG_FILE="/tmp/opencode.log"
@@ -647,7 +647,7 @@ fi
 log "Agent run ended without closing the issue."
 add_label "ai:failed"
 add_label "ai:needs-human"
-remove_label "ai:task"
+# Keep ai:task so the task can be retried simply by removing ai:failed / ai:needs-human
 if [[ "${DEBUG_HOLD:-false}" == "true" ]]; then
   log "[DEBUG_HOLD] Keeping failed container alive for 15 minutes for inspection..."
   sleep 900

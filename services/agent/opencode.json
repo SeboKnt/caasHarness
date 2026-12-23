@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "freellmapi/fusion",
+  "model": "freellmapi/auto",
   "update": "disable",
   "providers": {
     "freellmapi": {
