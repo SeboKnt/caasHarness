@@ -507,18 +507,17 @@ EOF
 # -----------------------------------------------------------------------------
 # 4. Run OpenCode with fallback & strict timeout
 # -----------------------------------------------------------------------------
-OPENCODE_TIMEOUT="${OPENCODE_TIMEOUT:-600s}"
 MODEL_OK=0
 IFS=',' read -r -a MODEL_LIST <<< "$MODELS"
 for RAW_MODEL in "${MODEL_LIST[@]}"; do
   MODEL="$(printf '%s' "$RAW_MODEL" | xargs)"
   [[ -z "$MODEL" ]] && continue
-  log "Running OpenCode with model: ${MODEL} (timeout: ${OPENCODE_TIMEOUT})"
+  log "Running OpenCode with model: ${MODEL}"
   set +e
   if command -v tmux >/dev/null 2>&1; then
     # Run in a tmux session named 'opencode' so users can attach anytime via `tmux attach -t opencode`
     tmux kill-session -t opencode 2>/dev/null || true
-    tmux new-session -d -s opencode "timeout ${OPENCODE_TIMEOUT} opencode run --standalone --auto --format default --session 'ses_issue_${ISSUE_NUMBER}' --model '${MODEL}' --title 'Issue #${ISSUE_NUMBER}: ${TITLE}' '$(cat "$PROMPT_FILE")' 2>&1 | tee /tmp/opencode-run.log; echo \$? > /tmp/opencode-exit"
+    tmux new-session -d -s opencode "opencode run --standalone --auto --format default --session 'ses_issue_${ISSUE_NUMBER}' --model '${MODEL}' --title 'Issue #${ISSUE_NUMBER}: ${TITLE}' '$(cat "$PROMPT_FILE")' 2>&1 | tee /tmp/opencode-run.log; echo \$? > /tmp/opencode-exit"
 
     # Stream the output log in real-time to stdout/stderr for Cloud Logging
     ( tail -f -n 0 /tmp/opencode-run.log 2>/dev/null ) &
@@ -530,7 +529,7 @@ for RAW_MODEL in "${MODEL_LIST[@]}"; do
     kill "$TAIL_PID" 2>/dev/null || true
     EXIT_CODE=$(cat /tmp/opencode-exit 2>/dev/null || echo 1)
   else
-    timeout "${OPENCODE_TIMEOUT}" opencode run --standalone --auto --format default \
+    opencode run --standalone --auto --format default \
         --session "ses_issue_${ISSUE_NUMBER}" \
         --model "$MODEL" \
         --title "Issue #${ISSUE_NUMBER}: ${TITLE}" \
@@ -542,8 +541,6 @@ for RAW_MODEL in "${MODEL_LIST[@]}"; do
   if [[ "$EXIT_CODE" -eq 0 ]]; then
     MODEL_OK=1
     break
-  elif [[ "$EXIT_CODE" -eq 124 ]]; then
-    log "Model ${MODEL} timed out after ${OPENCODE_TIMEOUT}."
   else
     log "Model ${MODEL} failed with exit code ${EXIT_CODE}."
   fi
