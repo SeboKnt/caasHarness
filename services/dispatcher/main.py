@@ -820,6 +820,20 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   </div>
 
   <script>
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('key')) {
+      localStorage.setItem('swarm_key', urlParams.get('key'));
+    }
+    const swarmKey = localStorage.getItem('swarm_key') || urlParams.get('key') || '';
+
+    function apiFetch(url, options = {}) {
+      const headers = Object.assign({}, options.headers || {});
+      if (swarmKey) {
+        headers['X-Dashboard-Key'] = swarmKey;
+      }
+      return fetch(url, Object.assign({}, options, { headers }));
+    }
+
     let activeDrawerExecution = null;
     let drawerPollInterval = null;
 
@@ -843,7 +857,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     async function fetchStatus() {
       try {
-        const res = await fetch('/api/status');
+        const res = await apiFetch('/api/status');
+        if (res.status === 401) {
+          window.location.href = '/?need_auth=1';
+          return;
+        }
         const data = await res.json();
 
         document.getElementById('meta-project').textContent = data.project_id || 'GCP';
@@ -1110,7 +1128,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     async function fetchDrawerLogs() {
       if (!activeDrawerExecution) return;
       try {
-        const res = await fetch(`/api/logs/${activeDrawerExecution}`);
+        const res = await apiFetch(`/api/logs/${activeDrawerExecution}`);
         const data = await res.json();
         const logsDiv = document.getElementById('drawer-logs');
         logsDiv.textContent = data.logs || 'No logs yet...';
@@ -1123,7 +1141,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     async function cancelExecution(executionName) {
       if (!confirm(`Worker ${executionName} wirklich abbrechen?`)) return;
       try {
-        await fetch(`/api/cancel/${executionName}`, { method: 'POST' });
+        await apiFetch(`/api/cancel/${executionName}`, { method: 'POST' });
         await fetchStatus();
       } catch (err) {
         alert("Fehler beim Abbrechen: " + err);
@@ -1169,7 +1187,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const repoInput = document.getElementById('launch-shell-repo');
         const repoVal = repoInput ? repoInput.value.trim() : '';
 
-        const res = await fetch('/api/launch', {
+        const res = await apiFetch('/api/launch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ interactive: true, repo: repoVal || null })
@@ -1191,7 +1209,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           let attempts = 0;
           const checkAndOpen = setInterval(async () => {
             attempts++;
-            const statusRes = await fetch('/api/status');
+            const statusRes = await apiFetch('/api/status');
             const statusData = await statusRes.json();
             if (statusData.running && statusData.running.length > 0) {
               const latest = statusData.running[0];
