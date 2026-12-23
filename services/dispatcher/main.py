@@ -531,6 +531,8 @@ async def api_launch(request: Request) -> JSONResponse:
         return JSONResponse(status_code=500, content={"status": "error", "message": str(exc)})
 
 
+DEDUP_CACHE: dict[str, float] = {}
+
 @app.post("/webhook")
 async def github_webhook(request: Request) -> dict:
     try:
@@ -577,6 +579,14 @@ async def github_webhook(request: Request) -> dict:
             flush=True,
         )
         return {"status": "ignored", "reason": "no matching ai label"}
+
+    import time
+    dedup_key = f"{repo_name}#{issue_number}"
+    now_ts = time.time()
+    if now_ts - DEDUP_CACHE.get(dedup_key, 0) < 15:
+        print(f"[webhook] Ignored rapid duplicate event for {dedup_key}", flush=True)
+        return {"status": "ignored", "reason": "duplicate event within 15s"}
+    DEDUP_CACHE[dedup_key] = now_ts
 
     try:
         client = cloud_run_client()
