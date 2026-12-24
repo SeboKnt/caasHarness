@@ -103,9 +103,9 @@ variable "freellm_iap_client_secret" {
 # Agent and dispatcher behaviour
 # ---------------------------------------------------------------------------
 variable "opencode_models" {
-  description = "Comma-separated OpenCode model fallback chain in provider/model form, e.g. \"freellmapi/auto\"."
+  description = "Comma-separated OpenCode model fallback chain in provider/model form, e.g. \"freellmapi/auto,opencode/big-pickle\"."
   type        = string
-  default     = "freellmapi/auto"
+  default     = "freellmapi/auto,opencode/big-pickle"
 }
 
 variable "test_command" {

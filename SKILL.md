@@ -30,15 +30,18 @@ curl -fsS -X POST "https://ai-lab-dev-dispatcher-3dcg2g2qwq-ey.a.run.app/api/lau
   -d '{
     "repo": "<owner>/<repo>",
     "issue": <issue_number>,
-    "interactive": false
+    "interactive": false,
+    "model": "freellmapi/auto"
   }'
 ```
+
+*(Note: `model` is optional. Defaults to the automated fallback chain `"freellmapi/auto,opencode/big-pickle"`. You can explicitly specify `"opencode/big-pickle"` to bypass external LLM rate limits).*
 
 *Example:*
 ```bash
 curl -fsS -X POST "https://ai-lab-dev-dispatcher-3dcg2g2qwq-ey.a.run.app/api/launch?key=monkey2026" \
   -H "Content-Type: application/json" \
-  -d '{"repo": "SeboKnt/tripcompass", "issue": 20, "interactive": false}'
+  -d '{"repo": "SeboKnt/tripcompass", "issue": 20, "interactive": false, "model": "opencode/big-pickle"}'
 ```
 
 ### Method B: Via GitHub CLI (Automatic Webhook)

@@ -85,6 +85,7 @@ def start_job(
     repo: str | None = None,
     debug_hold: bool = False,
     interactive: bool = False,
+    model: str | None = None,
 ) -> None:
     env_vars = []
     if issue_number is not None:
@@ -94,6 +95,8 @@ def start_job(
     elif interactive:
         # Explicitly empty GITHUB_REPO so it does not inherit the Job default
         env_vars.append({"name": "GITHUB_REPO", "value": ""})
+    if model:
+        env_vars.append({"name": "OPENCODE_MODELS", "value": model})
     if debug_hold:
         env_vars.append({"name": "DEBUG_HOLD", "value": "true"})
     if interactive or issue_number is None:
@@ -488,6 +491,9 @@ async def api_launch(request: Request) -> JSONResponse:
         issue_raw = data.get("issue")
         issue_str = str(issue_raw).strip() if (issue_raw is not None and str(issue_raw).strip()) else ""
 
+        model_raw = data.get("model")
+        model = str(model_raw).strip() if (model_raw is not None and str(model_raw).strip()) else None
+
         interactive = bool(data.get("interactive", False)) or (not issue_str)
         debug_hold = bool(data.get("debug", False))
 
@@ -504,6 +510,7 @@ async def api_launch(request: Request) -> JSONResponse:
             repo=repo,
             debug_hold=debug_hold,
             interactive=interactive,
+            model=model,
         )
         return JSONResponse(status_code=200, content={
             "status": "ok",
@@ -511,6 +518,7 @@ async def api_launch(request: Request) -> JSONResponse:
             "repo": repo or "Ad-hoc Shell",
             "issue": issue_number,
             "interactive": interactive,
+            "model": model or "default",
         })
     except Exception as exc:
         print(f"[dispatcher] api_launch error: {exc}")

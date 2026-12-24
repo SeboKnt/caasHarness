@@ -147,7 +147,7 @@ sudo cp /tmp/profile_env.sh /etc/profile.d/00-freellm.sh 2>/dev/null || true
 
 REPO_DIR="${REPO_DIR:-$(pwd)}"
 BRANCH="ai/issue-${ISSUE_NUMBER:-standby}"
-MODELS="${OPENCODE_MODELS:-freellmapi/auto}"
+MODELS="${OPENCODE_MODELS:-freellmapi/auto,opencode/big-pickle}"
 TEST_COMMAND="${TEST_COMMAND:-}"
 RESULT_FILE="/tmp/opencode-result.jsonl"
 LOG_FILE="/tmp/opencode.log"
