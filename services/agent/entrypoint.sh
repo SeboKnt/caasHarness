@@ -513,28 +513,12 @@ for RAW_MODEL in "${MODEL_LIST[@]}"; do
   [[ -z "$MODEL" ]] && continue
   log "Running OpenCode with model: ${MODEL}"
   set +e
-  if command -v tmux >/dev/null 2>&1; then
-    # Run in a tmux session named 'opencode' so users can attach anytime via `tmux attach -t opencode`
-    tmux kill-session -t opencode 2>/dev/null || true
-    tmux new-session -d -s opencode "opencode run --standalone --auto --format default --session 'ses_issue_${ISSUE_NUMBER}' --model '${MODEL}' --title 'Issue #${ISSUE_NUMBER}: ${TITLE}' '$(cat "$PROMPT_FILE")' 2>&1 | tee /tmp/opencode-run.log; echo \$? > /tmp/opencode-exit"
-
-    # Stream the output log in real-time to stdout/stderr for Cloud Logging
-    ( tail -f -n 0 /tmp/opencode-run.log 2>/dev/null ) &
-    TAIL_PID=$!
-
-    while tmux has-session -t opencode 2>/dev/null; do
-      sleep 1
-    done
-    kill "$TAIL_PID" 2>/dev/null || true
-    EXIT_CODE=$(cat /tmp/opencode-exit 2>/dev/null || echo 1)
-  else
-    opencode run --standalone --auto --format default \
-        --session "ses_issue_${ISSUE_NUMBER}" \
-        --model "$MODEL" \
-        --title "Issue #${ISSUE_NUMBER}: ${TITLE}" \
-        "$(cat "$PROMPT_FILE")" 2>&1 | tee /tmp/opencode-run.log
-    EXIT_CODE=${PIPESTATUS[0]}
-  fi
+  opencode run --standalone --auto --format default \
+      --session "ses_issue_${ISSUE_NUMBER}" \
+      --model "$MODEL" \
+      --title "Issue #${ISSUE_NUMBER}: ${TITLE}" \
+      "$(cat "$PROMPT_FILE")" 2>&1 | tee /tmp/opencode-run.log
+  EXIT_CODE=${PIPESTATUS[0]}
   set -e
 
   if [[ "$EXIT_CODE" -eq 0 ]]; then
@@ -618,6 +602,15 @@ Automated change by AI agent." >/dev/null 2>&1 || true
     log "Merging PR #${PR_NUMBER}..."
     gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPO" --squash --delete-branch --admin >/dev/null 2>&1 || true
     PR_STATE="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPO" --json state --jq '.state' 2>/dev/null || echo OPEN)"
+    if [[ "$PR_STATE" != "MERGED" ]]; then
+      log "PR #${PR_NUMBER} was not merged immediately (possible branch drift). Syncing with latest main..."
+      git fetch origin main >/dev/null 2>&1 || true
+      git merge origin/main --no-edit >/dev/null 2>&1 || true
+      git push origin "$BRANCH" >/dev/null 2>&1 || true
+      sleep 2
+      gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPO" --squash --delete-branch --admin >/dev/null 2>&1 || true
+      PR_STATE="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPO" --json state --jq '.state' 2>/dev/null || echo OPEN)"
+    fi
     if [[ "$PR_STATE" == "MERGED" ]]; then
       comment "Merged PR #${PR_NUMBER} for this issue. Branch deleted."
       add_label "ai:done"
